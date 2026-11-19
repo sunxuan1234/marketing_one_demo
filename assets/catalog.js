@@ -63,118 +63,58 @@ window.WB_CATALOG={
     {
       "id": "home",
       "name": "首页",
-      "domains": [
-        "HOME"
-      ],
+      "domains": ["HOME"],
       "count": 0
     },
-        {
+    {
       "id": "drill",
-      "name": "指标下钻",
-      "domains": [
-        "HOME"
-      ],
+      "name": "指标分析下钻",
+      "domains": ["HOME", "KPI", "USER", "METER", "ALERT", "PROJECT", "AR"],
       "count": 0,
       "group": "经营总览",
       "hidden": true
     },
     {
-      "id": "user",
-      "name": "用户查询与分析",
-      "domains": [
-        "USER"
-      ],
-      "count": 0
-    },
-    {
-      "id": "meter",
-      "name": "表务与抄表督查",
-      "domains": [
-        "METER"
-      ],
-      "count": 0
-    },
-    {
-      "id": "alert",
-      "name": "智能分析与预警",
-      "domains": [
-        "ALERT"
-      ],
-      "count": 0
-    },
-    {
-      "id": "project",
-      "name": "工程与未立户监管",
-      "domains": [
-        "PROJECT"
-      ],
-      "count": 0
-    },
-    {
-      "id": "ar",
-      "name": "应收账款与账务",
-      "domains": [
-        "AR"
-      ],
-      "count": 0
-    },
-    {
       "id": "dma",
-      "name": "分区计量与流量计",
-      "domains": [
-        "DMA"
-      ],
+      "name": "分区计量",
+      "domains": ["DMA"],
       "count": 0
     },
     {
       "id": "forecast",
-      "name": "指标预测",
-      "domains": [
-        "FORECAST"
-      ],
+      "name": "售水量预测（下钻到线路）",
+      "domains": ["FORECAST"],
       "count": 0
     },
     {
       "id": "work",
-      "name": "工单督查",
-      "domains": [
-        "WORK"
-      ],
+      "name": "工单预警",
+      "domains": ["WORK"],
       "count": 0
     },
     {
       "id": "data",
       "name": "数据集成与治理",
-      "domains": [
-        "DATA"
-      ],
+      "domains": ["DATA"],
       "count": 0
     },
     {
       "id": "report",
       "name": "报表中心",
-      "domains": [
-        "REPORT",
-        "AUTH",
-        "SET"
-      ],
+      "domains": ["REPORT"],
       "count": 0
     },
     {
       "id": "auth",
       "name": "用户管理",
-      "domains": [
-        "AUTH"
-      ],
+      "domains": ["AUTH"],
       "count": 0,
       "group": "平台管理"
     },
     {
       "id": "set",
       "name": "系统设置",
-      "domains": [
-        "SET"
-      ],
+      "domains": ["SET"],
       "count": 0,
       "group": "平台管理"
     }
@@ -251,7 +191,7 @@ window.WB_CATALOG={
       "name": "抄见率统计报表",
       "cycle": "月报",
       "scope": "集团 / 分公司 / 站点 / 线路",
-      "note": "按样例应抄任务计算已抄任务/应抄任务；真实任务基线及有效任务范围待确认",
+      "note": "按抄表任务计算：应抄以当期抄表任务为基线，已抄含正常抄见与已核实异常，未抄任务不计水量与应收",
       "category": "抄表与水量"
     },
     {
@@ -352,6 +292,16 @@ window.WB_CATALOG={
       "category": "用户与册本"
     }
   ],
+  "reportAvailability": {
+    "waiting": {
+      "P-RPT-001": "缺少「水表厂家 × 水表类型 × 条形码前 8 位」对应规则及判定结果，无法生成异常明细。",
+      "P-RPT-006": "本期入库流水待接入，当前仅有库存快照，无法按入库类型统计。",
+      "P-RPT-015": "未提供用水性质变更记录，户数与变更类型均无从计算。",
+      "P-RPT-018": "未提供存量用户册本调整记录（拆分、合并、移交），无法生成明细。",
+      "P-RPT-019": "未提供新增入册事件，立户日期不替代入册日期，无法生成明细。"
+    },
+    "needsBooklet": ["P-RPT-017", "P-RPT-018", "P-RPT-019"]
+  },
   "rowMap": {
     "Sheet1": {
       "3": "N29-K01,M01-F03",

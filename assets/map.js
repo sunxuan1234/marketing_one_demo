@@ -19,10 +19,44 @@ window.WBMap = (() => {
   const zoneColors = ['#735DA8', '#317FC2', '#E77825', '#41A75E'];
   const esc = value => E?.esc ? E.esc(value) : String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmt = (value, digits = 0) => E?.fmt ? E.fmt(value, digits) : (value == null || !Number.isFinite(+value) ? '—' : (+value).toFixed(digits));
-  const metric = key => metrics[key] || metrics.sold_vol;
+  // 指标名称与分析组原文统一：渲染期从 WBAnalysis.METRICS 取规范 label，避免地图与分析口径名称漂移；缺省时回退本地定义。
+  const METRIC_ALIAS = { loss_rate_pct: 'loss_rate', avg_price_yuan: 'avg_price', charge_rate_pct: 'charge_rate' };
+  const metric = key => { const m = metrics[key] || metrics.sold_vol; const am = window.WBAnalysis && window.WBAnalysis.METRICS; const canon = am && am[METRIC_ALIAS[key] || key]; return canon && canon.label ? Object.assign({}, m, { label: canon.label }) : m; };
   const region = code => (D?.adminRegions || []).find(item => item.code === code);
   const isGray = status => ['none', 'wholesale', 'out_of_scope', 'wholesale_only'].includes(String(status || '').toLowerCase());
-  const statusLabel = () => '样例分布 · 实际归属待映射';
+  const statusLabel = row => {
+    if (row && row.inScope === false) return '非当前身份范围 · 仅示意，不提供数值';
+    return '样例分布 · 实际归属待映射';
+  };
+  // 范围只认 WBAccess/WB.engine 的授权结果：行政区是否有值由当前身份的授权用户决定。
+  const persona = () => {
+    const A = window.WBAccess;
+    if (!A) return null;
+    return typeof A.current === 'function' ? A.current() : (A.current || null);
+  };
+  const accessReady = () => !!persona();
+  const scopeVersion = () => Number(persona()?.scopeVersion ?? WB.scopeVersion ?? 0) || 0;
+  const scopedRows = name => (E?.scopedRows ? E.scopedRows(name) || [] : []);
+  // 首页可选节点范围：事实行只带叶子节点ID，因此用WBOrg后代集合判定，不能交给filterFacts精确匹配。
+  function nodeIdSet() {
+    const id = WB.state?.orgNodeId;
+    const org = window.WBOrg;
+    if (!id || !org) return null;
+    const list = org.descendantIds ? org.descendantIds(id) : (org.descendants ? org.descendants(id) : null);
+    if (!list) return null;
+    return new Set(list.map(item => String(typeof item === 'string' ? item : item?.id)));
+  }
+  let regionScope = { key: '', codes: new Set() };
+  function scopeCodes() {
+    const ids = nodeIdSet();
+    const key = `${scopeVersion()}|${ids ? [...ids].join(',') : ''}`;
+    if (regionScope.key === key) return regionScope.codes;
+    const users = scopedRows('users');
+    regionScope = { key, codes: new Set(users.filter(user => !ids || ids.has(String(user.orgNodeId))).map(user => user.adminCode).filter(Boolean)) };
+    return regionScope.codes;
+  }
+  const inScopeCode = code => !accessReady() ? true : scopeCodes().has(code);
+  const metricApplicable = () => state.metric !== 'loss_rate_pct';
 
   function displayValue(key, value) {
     if (value == null || !Number.isFinite(+value)) return null;
@@ -31,28 +65,33 @@ window.WBMap = (() => {
 
   function totals(filters) {
     if (!E?.filterFacts || !E?.aggregate) return { count: 0 };
+    // 引擎的 orgNodeId 语义已收敛为「本节点∪后代」，这里不再二次过滤。
     const rows = E.filterFacts(filters || {});
     const layered = E.applyLayer ? E.applyLayer(rows, filters || {}) : rows;
     return E.aggregate(layered, filters || {});
   }
 
   function baseFilters(filters) {
+    // orgNodeId 是权威范围参数：引擎按「本节点∪后代」收敛。
     return { ...(filters || {}), admin: '', functional: '' };
   }
 
   function buildRows(filters) {
     const f = baseFilters(filters);
     const key = state.metric;
+    const applicable = metricApplicable();
     return (D?.adminRegions || []).map(item => {
-      const t = totals({ ...f, admin: item.code });
-      if(key==='loss_rate_pct')t.loss_rate_pct=null;const raw = t.count ? (t[key] ?? null) : null;
+      const inScope = inScopeCode(item.code);
+      const t = inScope ? totals({ ...f, admin: item.code }) : { count: 0 };
+      const raw = inScope && applicable && t.count ? (t[key] ?? null) : null;
       return {
         code: item.code,
         name: item.name,
         group: item.group,
-        status: item.status,
-        count: t.count || 0,
-        totals: t,
+        status: inScope ? item.status : 'out_of_scope',
+        inScope,
+        count: inScope ? (t.count || 0) : 0,
+        totals: inScope ? t : { count: 0 },
         rawValue: raw,
         displayValue: displayValue(key, raw),
         visible: state.view === 'wide' || item.group === 'main'
@@ -63,15 +102,20 @@ window.WBMap = (() => {
   function buildFunctionalRows(filters) {
     const f = baseFilters(filters);
     const key = state.metric;
+    const applicable = metricApplicable();
     return (D?.functionalZones || []).map((item, index) => {
-      const t = totals({ ...f, functional: item.code });
-      if(key==='loss_rate_pct')t.loss_rate_pct=null;const raw = t.count ? (t[key] ?? null) : null;
+      // 功能区只在被当前范围覆盖的行政区上取值，避免跨范围汇总。
+      const codes = (item.parents || item.regions || item.zones || []);
+      const inScope = !accessReady() ? true : codes.some(code => inScopeCode(code));
+      const t = inScope ? totals({ ...f, functional: item.code }) : { count: 0 };
+      const raw = inScope && applicable && t.count ? (t[key] ?? null) : null;
       return {
         code: item.code,
         name: item.name,
         short: item.short || item.name,
-        count: t.count || 0,
-        totals: t,
+        inScope,
+        count: inScope ? (t.count || 0) : 0,
+        totals: inScope ? t : { count: 0 },
         rawValue: raw,
         displayValue: displayValue(key, raw),
         color: zoneColors[index % zoneColors.length]
@@ -113,23 +157,31 @@ window.WBMap = (() => {
 
   function summaryHtml(name, row, functional) {
     const m = metric(state.metric);
-    const status = functional ? '功能区独立空间筛选' : statusLabel(row.status);
-    const value = row.count ? `${fmt(row.displayValue, m.displayDecimals)} ${m.displayUnit}` : '源数据缺失（非0）';
+    if (!row || row.inScope === false) {
+      return `<div style="font-size:14px;font-weight:600;margin-bottom:6px">${esc(name)}</div><div style="color:#758697">非当前身份责任范围 · 不提供数值</div>`;
+    }
+    const status = functional ? '功能区独立空间筛选 · 仅本范围' : statusLabel(row);
+    const value = !metricApplicable() ? '本级不适用' : row.count ? `${fmt(row.displayValue, m.displayDecimals)} ${m.displayUnit}` : '源数据缺失（非0）';
     const lines = [
       `<div style="font-size:14px;font-weight:600;margin-bottom:6px">${esc(name)}</div>`,
       `<div style="color:#758697;margin-bottom:6px">${esc(status)}</div>`,
-      `<div><strong>${esc(m.label)}：</strong>${esc(value)}</div>`,
-      `<div>售水量：${fmt(displayValue('sold_vol', row.totals.sold_vol), 2)} 万m³</div>`,
-      `<div>收费率：${fmt(row.totals.charge_rate_pct, 2)}%　产销差率：${fmt(row.totals.loss_rate_pct, 2)}%</div>`,
-      `<div>售水均价：${fmt(row.totals.avg_price_yuan, 3)} 元/m³</div>`,
-      `<div>注册用户数：${fmt(row.totals.registered_count, 0)} ${state.view === 'main' ? '户' : '户'}</div>`
+      `<div><strong>${esc(m.label)}：</strong>${esc(value)}</div>`
     ];
+    if (row.count) {
+      lines.push(`<div>售水量：${fmt(displayValue('sold_vol', row.totals.sold_vol), 2)} 万m³</div>`);
+      lines.push(`<div>收费率：${row.totals.charge_rate_pct == null ? '待核' : fmt(row.totals.charge_rate_pct, 2) + '%'}　产销差率：行政区级不适用</div>`);
+      lines.push(`<div>售水均价：${fmt(row.totals.avg_price_yuan, 3)} 元/m³</div>`);
+      lines.push(`<div>注册用户数：${fmt(row.totals.registered_count, 0)} 户</div>`);
+    } else {
+      lines.push('<div style="color:#8A949C">本范围该区域缺数，不按0处理</div>');
+    }
     return lines.join('');
   }
 
   function makeOption(rows, functionalRows, filters) {
     const m = metric(state.metric);
-    const numeric = rows.filter(row => row.visible && !isGray(row.status) && row.displayValue != null).map(row => row.displayValue);
+    const applicable = metricApplicable();
+    const numeric = rows.filter(row => row.visible && row.inScope !== false && !isGray(row.status) && row.displayValue != null).map(row => row.displayValue);
     let min = numeric.length ? Math.min(...numeric) : 0;
     let max = numeric.length ? Math.max(...numeric) : 1;
     if (min === max) { min = Math.min(0, min); max = max || min + 1; }
@@ -138,26 +190,28 @@ window.WBMap = (() => {
       boundingCoords: bounds[state.view], roam: false, selectedMode: false
     };
     const adminData = rows.filter(row => row.visible).map(row => {
-      const gray = isGray(row.status);
+      const out = row.inScope === false;
+      const gray = out || isGray(row.status);
       return {
         name: row.name,
         code: row.code,
-        value: gray ? null : row.displayValue,
-        displayValue: row.displayValue,
-        rawValue: row.rawValue,
-        count: row.count,
-        totals: row.totals,
+        value: gray || !applicable ? null : row.displayValue,
+        displayValue: out ? null : row.displayValue,
+        rawValue: out ? null : row.rawValue,
+        count: out ? 0 : row.count,
+        totals: out ? { count: 0 } : row.totals,
         status: row.status,
+        inScope: row.inScope !== false,
         itemStyle: gray ? { areaColor: grayPattern(), borderColor: '#B8C2CB' } : row.status === 'partial' ? { borderColor: '#E89A4A', borderWidth: 1.4, borderType: 'dashed' } : undefined,
-        label: { color: gray ? '#8A949C' : '#40566A' }
+        label: { color: gray ? '#9AA5AE' : '#40566A' }
       };
     });
-    const functionalData = functionalRows.map(row => ({
+    const functionalData = functionalRows.filter(row => row.inScope !== false).map(row => ({
       name: row.name,
       code: row.code,
-      value: row.displayValue,
-      displayValue: row.displayValue,
-      rawValue: row.rawValue,
+      value: applicable ? row.displayValue : null,
+      displayValue: applicable ? row.displayValue : null,
+      rawValue: applicable ? row.rawValue : null,
       count: row.count,
       totals: row.totals,
       itemStyle: {
@@ -185,12 +239,16 @@ window.WBMap = (() => {
         }
       },
       visualMap: {
-        show: numeric.length > 0, seriesIndex: 0, min, max, calculable: false,
+        show: applicable && numeric.length > 0, seriesIndex: 0, min, max, calculable: false,
         left: 8, bottom: 6, itemWidth: 8, itemHeight: 88,
         text: [m.displayUnit, m.label], textStyle: { color: '#758697', fontSize: 10 },
         inRange: { color: m.colors }, outOfRange: { color: ['#E9EDF1'] },
         formatter: value => fmt(value, m.displayDecimals)
       },
+      graphic: !applicable ? [{
+        type: 'text', left: 12, bottom: 8, silent: true,
+        style: { text: '产销差率仅在集团/经营单位层级展示；行政区级不适用', fill: '#9AA5AE', fontSize: 10 }
+      }] : [],
       series: [{
         id: 'admin', name: '法定行政区', type: 'map', map: state.view === 'main' ? 'wb-zhengzhou-main' : 'wb-zhengzhou-wide',
         ...layout, z: 2, data: adminData,
@@ -199,7 +257,7 @@ window.WBMap = (() => {
         emphasis: { label: { show: true, color: '#17364D', fontWeight: 'bold' }, itemStyle: { areaColor: '#F5C77E', borderColor: '#317FC2', borderWidth: 1.5 } },
         select: { disabled: true }
       }, ...(state.functional ? [{
-        id: 'functional', name: '功能区叠加（不重复汇总）', type: 'map', map: 'wb-zhengzhou-functional',
+        id: 'functional', name: '功能区叠加（不重复汇总 · 仅本范围）', type: 'map', map: 'wb-zhengzhou-functional',
         ...layout, z: 3, data: functionalData,
         label: { show: true }, itemStyle: { opacity: 0.1 }, emphasis: { label: { show: true } }
       }] : [])]
@@ -208,22 +266,24 @@ window.WBMap = (() => {
 
   function csvRows(rows) {
     const m = metric(state.metric);
-    return rows.filter(row => row.visible).map(row => [row.name, row.count ? row.rawValue : null, `${m.unit}｜${statusLabel(row.status)}`]);
+    return rows.filter(row => row.visible && row.inScope !== false).map(row => [row.name, row.count ? row.rawValue : null, `${m.unit}｜${statusLabel(row)}`]);
   }
 
   function create(el, options = {}) {
     registerMaps();
     const id = options.id || el.id || 'C-HOME-01';
     let latestRows = [];
+    let latestFunctionalRows = [];
     const definition = {
       id,
       title: options.title || '郑州市行政区划双层交互地图',
       dimension: 'admin',
+      dimensions: ['admin'],
       getLocalFilters: () => ({ view: state.view, functional: state.functional, metric: state.metric }),
       getOption: ctx => {
         latestRows = buildRows(ctx.filters);
-        const functionalRows = state.functional ? buildFunctionalRows(ctx.filters) : [];
-        const option = makeOption(latestRows, functionalRows, ctx.filters);
+        latestFunctionalRows = state.functional ? buildFunctionalRows(ctx.filters) : [];
+        const option = makeOption(latestRows, latestFunctionalRows, ctx.filters);
         if (options.onRows) setTimeout(() => options.onRows(latestRows.filter(row => row.visible), state.metric), 0);
         return option;
       },
@@ -231,10 +291,14 @@ window.WBMap = (() => {
       onClick: params => {
         const functional = params.seriesId === 'functional';
         const code = params.data?.code;
-        const row = functional ? buildFunctionalRows(WB.state).find(item => item.code === code) : latestRows.find(item => item.code === code);
+        const row = functional ? latestFunctionalRows.find(item => item.code === code) : latestRows.find(item => item.code === code);
         if (!row || !code) return;
+        if (row.inScope === false) {
+          WB.shell?.toast?.(`${row.name}不在当前身份责任范围，不提供数据与下钻`);
+          return;
+        }
         if (!row.count) {
-          WB.shell?.toast(`${row.name}当前Filter无可用事实，缺数不按0处理`);
+          WB.shell?.toast?.(`${row.name}当前Filter无可用事实，缺数不按0处理`);
           return;
         }
         if (options.onDrill) options.onDrill({ type: functional ? 'functional' : 'admin', code, name: row.name, metric: state.metric, totals: row.totals });
@@ -247,7 +311,8 @@ window.WBMap = (() => {
       const render = () => {
         const filters = { ...WB.state };
         latestRows = buildRows(filters);
-        chart.setOption(makeOption(latestRows, state.functional ? buildFunctionalRows(filters) : [], filters), true);
+        latestFunctionalRows = state.functional ? buildFunctionalRows(filters) : [];
+        chart.setOption(makeOption(latestRows, latestFunctionalRows, filters), true);
       };
       chart.on('click', definition.onClick);
       render();

@@ -2,7 +2,7 @@
 window.WB=window.WB||{};
 (()=>{
  const D=window.WB_DATA;
- WB.state={period:'年内累计',caliber:'业务账期',start:'2026-01',end:'2026-10',year:'2026',month:'2026-10',company:'',admin:'',functional:'',org:'',nature:'',industry:'',caliberMm:'',meterType:'',layer:'SOURCE',role:'集团管理员',viewMode:'main',threshold:100,zeroN:3,swapN:2,nightStart:'01:00',nightEnd:'04:00',rateMin:'',rateMax:'',keyword:'',sourceOnly:false};
+ WB.state={period:'年内累计',caliber:'财务自然月',start:'2026-01',end:'2026-10',year:'2026',month:'2026-10',company:'',admin:'',functional:'',org:'',nature:'',industry:'',caliberMm:'',meterType:'',layer:'SOURCE',viewMode:'main',threshold:100,zeroN:3,swapN:2,nightStart:'01:00',nightEnd:'04:00',rateMin:'',rateMax:'',keyword:'',sourceOnly:false};
  WB.chartState={};WB.currentTable={headers:[],rows:[]};WB.revision=0;WB.listeners=new Set();
  const E=WB.engine={charts:new Map(),colors:['#317FC2','#41A75E','#F58B3C','#6C8EBF','#7DB9A0','#E7B75F','#8295C7','#B3A1CE','#75B8D4','#D99694']};
  const sum=(a,k)=>a.reduce((s,x)=>s+(+x[k]||0),0);
@@ -11,13 +11,130 @@ window.WB=window.WB||{};
  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  E.esc=esc;E.sum=sum;E.div=div;E.round=round;E.hash=D.hash;
  E.fmt=(v,d=0)=>v==null||!Number.isFinite(+v)?'—':(+v).toLocaleString('zh-CN',{minimumFractionDigits:d,maximumFractionDigits:d});
- E.periodLabel=f=>`${f.period||'年内累计'} · ${f.caliber||'业务账期'}${f.period==='自定义'?` · ${f.start}—${f.end}`:f.period==='当月'?` · ${f.month}`:''}`;
- E.filterLabel=(f=WB.state)=>[E.periodLabel(f),window.WB_ORG?WB_ORG.resolve(f).path.map(id=>WB_ORG.nodes.get(id).name).join(' / '):f.company||'集团',f.admin?D.adminRegions.find(r=>r.code===f.admin)?.name:'',f.org,f.nature,f.industry,f.caliberMm,f.meterType,'合成样例'].filter(Boolean).join('｜');
+ // ---- V5 数据范围：范围只由 persona 决定，查询只能求交 ----
+ const GLOBAL_DATASETS=new Set(['reportRuns','alertRules','staff','autoRules']);
+ const UNIT_DATASETS=new Set(['batches','warehouses','dmaNodes','dmaReadings','dmaBalance']);
+ const DATASETS=['users','facts','readings','bills','readTasks','remoteReadings','adjustments','meterInventory','meterEvents','alerts','projects','warehouses','sourceOrders','batches','dmaNodes','dmaReadings','dmaBalance','alertRules','reportRuns','staff','workOrders','autoRules','supplements','forecasts'];
+ WB.logs=WB.logs||[];
+ E.datasets=()=>DATASETS.slice();
+ E.scopeVersion=()=>WBAccess.current().scopeVersion;
+ function logEvent(kind,action,ok,reason,extra){
+   const p=WBAccess.persona();
+   WB.logs.push({ts:Date.now(),kind,action,ok:!!ok,reason:reason||'',persona:p?p.id:'',role:p?p.roleId:'',scopeVersion:E.scopeVersion(),rows:extra&&extra.rows!=null?extra.rows:null});
+   if(WB.logs.length>300)WB.logs.shift();
+ }
+ E.logEvent=logEvent;E.auditLog=()=>WB.logs.slice();
+ const scopeCache=new Map(),underCache=new Map();
+ function scopeRowsOf(name){
+   const list=D[name];
+   if(!Array.isArray(list))throw new Error('scopedRows: 未注册数据集 '+name);
+   const key=E.scopeVersion()+'|'+name;
+   const hit=scopeCache.get(key);if(hit)return hit;
+   const p=WBAccess.current();
+   let rows;
+   if(GLOBAL_DATASETS.has(name))rows=p.scope&&p.scope.unbound?[]:list.slice();
+   else if(UNIT_DATASETS.has(name))rows=list.filter(r=>p.scope&&p.scope.fullUnits.has(String(r.unitId)));
+   else rows=list.filter(r=>WBAccess.ownsRow(r));
+   scopeCache.set(key,rows);
+   return rows;
+ }
+ E.scopedRows=scopeRowsOf;
+ E.scopeCacheSize=()=>scopeCache.size;
+ E.clearScopeCache=()=>{scopeCache.clear();underCache.clear();};
+ E.nodeRows=(name,nodeId)=>{
+   const key=E.scopeVersion()+'|'+name+'|'+nodeId;
+   const hit=underCache.get(key);if(hit)return hit;
+   const ids=WBOrg.has(nodeId)?WBOrg.descendantsSet(nodeId):new Set();
+   const rows=scopeRowsOf(name).filter(r=>r.orgNodeId&&ids.has(r.orgNodeId));
+   underCache.set(key,rows);return rows;
+ };
+ E.rowsUnder=E.nodeRows;
+ E.ownsRow=r=>WBAccess.ownsRow(r);
+ // 明确全局配置：目录/规则定义对所有已绑定身份可读；导出只认当前 scopedRows 里注册的同一对象，杜绝伪造 ownershipLevel:'config'。
+ const CONFIG_EXPORT_DATASETS=Object.freeze(['reportRuns','alertRules']);
+ const configExportCache={version:null,sets:{}};
+ function configExportSet(name){
+   const cur=E.scopeVersion();
+   if(configExportCache.version!==cur){configExportCache.version=cur;configExportCache.sets={};}
+   let set=configExportCache.sets[name];
+   if(!set){set=new Set((E.scopedRows(name)||[]).filter(r=>r&&r.ownershipLevel==='config'));configExportCache.sets[name]=set;}
+   return set;
+ }
+ E.exportSourceOwn=row=>{
+   if(!row)return false;
+   if(WBAccess.ownsRow(row))return true;
+   if(row.ownershipLevel!=='config')return false;
+   for(const name of CONFIG_EXPORT_DATASETS){if(configExportSet(name).has(row))return true;}
+   return false;
+ };
+ E.CONFIG_EXPORT_DATASETS=CONFIG_EXPORT_DATASETS;
+ // 导出守卫：范围版本、来源行归属、表格/图表登记三选一；拒绝不静默。
+ const approvedRows=new WeakMap();
+ E.bindExport=(rows,sourceRows,extra)=>{
+   if(Array.isArray(rows)&&sourceRows)approvedRows.set(rows,{version:E.scopeVersion(),sourceRows:sourceRows.slice()});
+   return Object.assign({scopeVersion:E.scopeVersion(),sourceRows:sourceRows||null,kind:'table',at:Date.now()},extra||{});
+ };
+ // 守卫只信任生成本代的登记与本代范围；拒绝一律留审计。
+ E.exportGuard=(rows,meta)=>{
+   const m=meta||{},cur=E.scopeVersion();
+   const reject=(reason,kind)=>{logEvent('export',kind||m.kind||'rows',false,reason,{rows:Array.isArray(rows)?rows.length:0});return {ok:false,reason:reason};};
+   if(!Array.isArray(rows)||!rows.length)return reject('暂无可导出数据');
+   if(m.scopeVersion!=null&&+m.scopeVersion!==cur)return reject('数据范围已变更，请重新生成后再导出');
+   if(m.sourceRows&&m.sourceRows.length&&!m.sourceRows.every(E.exportSourceOwn))return reject('导出源数据含当前身份范围外数据，已拒绝');
+   const stamp=approvedRows.get(rows);
+   if(stamp){
+     if(stamp.version!==cur||(m.scopeVersion!=null&&+m.scopeVersion!==stamp.version))return reject('导出数据生成于旧数据范围，请重新生成');
+     if(stamp.sourceRows&&stamp.sourceRows.length&&!stamp.sourceRows.every(E.exportSourceOwn))return reject('导出数据源含当前身份范围外数据，已拒绝');
+     return {ok:true,rows:rows,kind:m.kind||'table'};
+   }
+   if(rows===WB.currentTable.rows){
+     const tv=WB.currentTable.scopeVersion;
+     if(tv==null||+tv!==cur||(m.scopeVersion!=null&&+m.scopeVersion!==+tv))return reject('表格数据属于已过期的数据范围，请重新生成后再导出');
+     return {ok:true,rows:rows,kind:m.kind||'table'};
+   }
+   if(m.kind==='chart'&&m.chartId){
+     const chart=E.charts.get(m.chartId),cv=chart&&chart.context?chart.context.scopeVersion:null;
+     if(!chart||cv==null||+cv!==cur||(m.scopeVersion!=null&&+m.scopeVersion!==+cv))return reject('图表上下文已过期，请刷新后重试','chart');
+     return {ok:true,rows:rows,kind:'chart'};
+   }
+   if(m.scopeVersion!=null&&+m.scopeVersion===cur&&rows.every(E.exportSourceOwn))return {ok:true,rows:rows,kind:m.kind||'rows'};
+   return reject('导出行包含当前身份范围外数据，已拒绝');
+ };
+ // 表格/图表导出元信息必须在生成时捕获范围版本；点击导出时只比较，不重读当前版本。
+ E.tableExportMeta=(kind,sourceRows,atVersion,personaId)=>{
+   const p=WBAccess.current();
+   return {scopeVersion:atVersion!=null?atVersion:p.scopeVersion,personaId:personaId||p.personaId,kind:kind||'table',sourceRows:sourceRows||null,at:Date.now()};
+ };
+ E.dataQuality=()=>{
+   const out={datasets:{},missingOrgNodeId:0,unknownOrgNodeId:0,unitLevel:0,accountLevel:0,checked:0};
+   const names=['users','facts','readings','bills','readTasks','remoteReadings','adjustments','meterInventory','meterEvents','alerts','projects','sourceOrders','warehouses','batches','dmaNodes','dmaReadings','dmaBalance','reportRuns','alertRules'];
+   for(const name of names){
+     const list=WB_DATA[name]||[];let miss=0,unknown=0,unit=0;
+     for(const row of list){
+       out.checked++;
+       if(row.ownershipLevel==='unit'){out.unitLevel++;unit++;}
+       else if(row.ownershipLevel==='account')out.accountLevel++;
+       if(!row.orgNodeId){miss++;out.missingOrgNodeId++;continue;}
+       if(!WBOrg.get(row.orgNodeId)){unknown++;out.unknownOrgNodeId++;}
+     }
+     out.datasets[name]={rows:list.length,missingOrgNodeId:miss,unknownOrgNodeId:unknown,unitLevel:unit};
+   }
+   return out;
+ };
+ E.bindTable=(obj)=>{
+   const p=WBAccess.current();
+   WB.currentTable={headers:(obj.headers||[]).slice(),rows:obj.rows||[],sourceRows:obj.sourceRows||null,
+     scopeVersion:p.scopeVersion,module:obj.module||'',title:obj.title||'',personaId:p.personaId,roleId:p.roleId};
+   return WB.currentTable;
+ };
+ Object.defineProperty(E,'currentTable',{get:()=>WB.currentTable,enumerable:true});
+E.periodLabel=f=>{const ps=periods(f),first=ps[0],last=ps[ps.length-1];return `${f.period||'年内累计'} · ${f.caliber||'业务账期'} · ${ps.length?(first===last?first:`${first}—${last}`):'无可用期间'}`;};
+ E.filterLabel=(f=WB.state)=>{const p=WBAccess.current(),rl=p['role'+'Label'];return [E.periodLabel(f),(p.displayName||p.label)+'／'+(rl||p.label),p.scopeLabel,f.company||'集团',f.admin?D.adminRegions.find(r=>r.code===f.admin)?.name:'',f.org,f.team,f.line,f.nature,f.industry,f['book'+'let'],f.meterType,'合成样例'].filter(Boolean).join('｜');};
  function periods(f){let end=f.month||f.end||'2026-10',year=+end.slice(0,4);if(f.period==='当月')return[end];if(f.period==='近5年')return D.periods.filter(p=>p>=`${year-4}-01`&&p<=end);if(f.period==='近10年')return D.periods.filter(p=>p>=`${year-9}-01`&&p<=end);if(f.period==='自定义')return D.periods.filter(p=>p>=(f.start||'2026-01')&&p<=end);return D.periods.filter(p=>p>=`${year}-01`&&p<=end);}
  E.periods=periods;
- const FILTER_KEYS=['period','caliber','month','end','start','year','company','admin','functional','org','nature','industry','caliberMm','meterType','team','line','orgNodeId'];
+ const FILTER_KEYS=['period','caliber','month','end','start','year','company','admin','functional','org','nature','industry','caliberMm','booklet','meterType','team','line','orgNodeId','unitId'];
  const factCache=new Map();
- const filterSignature=(f,list)=>{let sig='';for(const k of FILTER_KEYS)sig+=String(f[k]??'')+'\u0001';return sig+list.join(',');};
+ const filterSignature=(f,list)=>{let sig=E.scopeVersion()+'|';for(const k of FILTER_KEYS)sig+=String(f[k]??'')+'\u0001';return sig+list.join(',');};
  E.factCacheSize=()=>factCache.size;
  E.clearFactCache=()=>factCache.clear();
  E.filterFacts=(f={})=>{
@@ -38,7 +155,9 @@ window.WB=window.WB||{};
      const set=new Set(list);
      candidates=D.facts.filter(x=>set.has(monthMode?x.naturalMonth:x.period));
    }
-   const rows=candidates.filter(x=>(!window.WB_ORG||WB_ORG.allows(x,eff))&&(!eff.company||x.company===eff.company)&&(!eff.admin||x.adminCode===eff.admin)&&(!eff.functional||x.functionalZones.includes(eff.functional))&&(!eff.org||x.org===eff.org)&&(!eff.nature||x.nature===eff.nature)&&(!eff.industry||x.industry===eff.industry)&&(!eff.caliberMm||x.caliber===eff.caliberMm)&&(!eff.meterType||x.meterType===eff.meterType)&&(!eff.team||x.team===eff.team)&&(!eff.line||x.line===eff.line));
+   // 组织节点查询语义固定为「本节点 + 全部后代」，与授权子集口径一致，不做叶子精确匹配。
+   const nodeIds=eff.orgNodeId?(WBOrg.has(eff.orgNodeId)?WBOrg.descendantsSet(eff.orgNodeId):new Set()):null;
+   const rows=candidates.filter(x=>(!eff.company||x.company===eff.company)&&(!eff.admin||x.adminCode===eff.admin)&&(!eff.functional||x.functionalZones.includes(eff.functional))&&(!eff.org||x.org===eff.org)&&(!eff.nature||x.nature===eff.nature)&&(!eff.industry||x.industry===eff.industry)&&(!eff.caliberMm||x.caliber===eff.caliberMm)&&(!eff.booklet||x.booklet===eff.booklet)&&(!eff.meterType||x.meterType===eff.meterType)&&(!eff.team||x.team===eff.team)&&(!eff.line||x.line===eff.line)&&(!nodeIds||x.orgNodeId===eff.orgNodeId||nodeIds.has(x.orgNodeId))&&(!eff.unitId||String(x.unitId)===String(eff.unitId))&&WBAccess.ownsRow(x));
    factCache.set(sig,rows);
    if(factCache.size>48){const first=factCache.keys().next().value;factCache.delete(first);}
    return rows;
@@ -51,6 +170,12 @@ window.WB=window.WB||{};
    const memo=aggCache.get(rows);if(memo)return memo;
    const a={count:rows.filter(x=>x.registered_count||x.sold_vol||x.new_count||x.closed_count).length};
    for(const k of ['sold_vol','supply_vol','plan_vol','receivable_principal','received_principal','water_revenue','water_fee','sewage_fee','other_fee','new_count','closed_count','read_total','estimated_count','remote_total','remote_billed'])a[k]=sum(rows,k);
+  /* 自然月新增/注销派生：按 users.regDate/deregisterDate 落在 rows 实际覆盖自然月计数（不改源 facts；纯由 rows 推导，memo 安全）。注销日早于立户日者不计入正常注销。 */
+  {const pset=new Set();for(const x of rows)pset.add(x.naturalMonth||x.period);const um=D.userIndex||new Map();const seenN=new Set(),seenC=new Set();let nc=0,cc=0;
+   for(const x of rows){const u=um.get(+x.seriesKey);if(!u)continue;
+    if(!seenN.has(u.id)){seenN.add(u.id);if(pset.has(String(u.regDate||'').slice(0,7)))nc++;}
+    if(!seenC.has(u.id)){seenC.add(u.id);const dm=String(u.deregisterDate||'').slice(0,7);if(dm&&pset.has(dm)&&String(u.deregisterDate)>=String(u.regDate))cc++;}}
+   a.new_count=nc;a.closed_count=cc;}
    a.registered_count=sum(E.snapshot(rows),'registered_count');a.supply_vol=rows.length&&rows.every(x=>x.supply_vol!=null)?sum(rows,'supply_vol'):null;
    a.non_registered_count=rows.length&&rows.every(x=>x.non_registered_count!=null)?sum(E.snapshot(rows),'non_registered_count'):null;
    a.previous_sold=rows.length&&rows.every(x=>x.previous_sold!=null)?sum(rows,'previous_sold'):null;
@@ -62,7 +187,6 @@ window.WB=window.WB||{};
  };
  const groupCache=new WeakMap();
  E.group=(rows,key,f=WB.state)=>{
-   if(key==='orgNode')return E.group(rows,x=>WB_ORG.childName(x),f);
    if(typeof key!=='function'){
      let perRows=groupCache.get(rows);if(!perRows){perRows=new Map();groupCache.set(rows,perRows);}
      const cached=perRows.get(String(key));if(cached)return cached.map(item=>({...item}));
@@ -82,7 +206,7 @@ window.WB=window.WB||{};
    const result=[...map].sort((a,b)=>a[0].localeCompare(b[0])).map(([name,items])=>({name,...E.aggregate(items,f)}));
    perRows.set(cacheKey,result);return result.map(item=>({...item}));
  };
- E.dimensionOptions={orgNode:'直属下级组织',company:'经营单位',admin:'法定行政区',org:'组织节点',nature:'用水性质',industry:'行业',caliber:'水表口径',meterType:'水表类型',wholesale:'趸售标志',manufacturer:'厂家',status:'状态',type:'类型',severity:'级别'};
+ E.dimensionOptions={company:'经营单位',admin:'法定行政区',org:'组织节点',nature:'用水性质',industry:'行业',caliber:'水表口径',meterType:'水表类型',wholesale:'趸售标志',manufacturer:'厂家',status:'状态',type:'类型',severity:'级别'};
  E.metricOptions={sold_vol:'售水量(m³)',supply_vol:'供水量(m³)',registered_count:'注册用户数(户)',new_count:'新增用户(户)',loss_rate_pct:'产销差率(%)',charge_rate_pct:'收费率(%)',avg_price_yuan:'售水均价(元/m³)',plan_completion_pct:'计划完成率(%)',receivable_principal:'应收本金(元)',received_principal:'实收本金(元)',wholesale_vol:'趸售水量(m³)'};
  E.metric=(name)=>({count:{label:'数量',unit:'条',decimals:0},meter_count:{label:'水表数量',unit:'只',decimals:0},record_count:{label:'记录数',unit:'条',decimals:0},sold_vol:{label:'售水量',unit:'m³',decimals:0},supply_vol:{label:'供水量',unit:'m³',decimals:0},registered_count:{label:'注册用户数',unit:'户',decimals:0},new_count:{label:'新增用户',unit:'户',decimals:0},loss_rate_pct:{label:'产销差率',unit:'%',decimals:2},charge_rate_pct:{label:'收费率',unit:'%',decimals:2},avg_price_yuan:{label:'售水均价',unit:'元/m³',decimals:3},plan_completion_pct:{label:'计划完成率',unit:'%',decimals:2},receivable_principal:{label:'应收本金',unit:'元',decimals:2},received_principal:{label:'实收本金',unit:'元',decimals:2},wholesale_vol:{label:'趸售水量',unit:'m³',decimals:0}}[name]||{label:name,unit:'',decimals:2});
  function axes(data,metric,horizontal=false){const m=E.metric(metric);const cat={type:'category',data:data.map(x=>x.name),axisLabel:{color:'#758697',fontSize:10,interval:0,rotate:data.length>8?24:0,width:100,overflow:'truncate'},axisTick:{show:false},axisLine:{lineStyle:{color:'#DCE6EE'}}};const val={type:'value',name:m.unit,nameTextStyle:{color:'#9AA9B7',fontSize:10},axisLabel:{color:'#8B9AA8',fontSize:10},splitLine:{lineStyle:{color:'#EDF2F6',type:'dashed'}}};return horizontal?{xAxis:val,yAxis:cat}:{xAxis:cat,yAxis:val};}
@@ -136,7 +260,7 @@ window.WB=window.WB||{};
    const f={...WB.state};if(e.state.period)f.period=e.state.period;
    let data=e.def.data?e.def.data(f,e):E.filterFacts(f);
    const totals=e.def.getTotals?e.def.getTotals(data,f,e):E.aggregate(e.def.layer===false?data:E.applyLayer(data,f),f);
-   const ctx={filters:f,data,totals,state:e.state,engine:E};e.context=ctx;
+   const ctx={filters:f,data,totals,state:e.state,engine:E,scopeVersion:E.scopeVersion()};e.context=ctx;
    const option=e.def.getOption?e.def.getOption(ctx):E.emptyOption();
    e.lastOption=option;e.chart.setOption(option,true);
    const src=document.querySelector(`[data-chart-source="${id}"]`);if(src)src.textContent=`${E.periodLabel(f)} · 样例数据`;const hasRows=!!e.def.getRows?.(ctx)?.length;e.el.closest('.chart-card')?.querySelectorAll('[data-chart-csv],[data-chart-png]').forEach(b=>b.disabled=!hasRows);
@@ -147,28 +271,65 @@ window.WB=window.WB||{};
  E.clearCharts=()=>{E.clearLazyCharts();E.charts.forEach(e=>e.chart.dispose());E.charts.clear();WB.listeners.clear();};
  E.chartHeaders=(e,rows)=>{const size=Math.max(0,...rows.map(r=>r.length));return e.def.getHeaders?.(e.context)||e.def.headers||(size===4?['维度/期间','指标','数值','单位']:size===3?['维度/期间','数值','单位']:Array.from({length:size},(_,i)=>i===0?'维度/期间':`字段${i+1}`));};
  E.openChartRows=(id,p)=>{
-   const e=E.charts.get(id);if(!e)return;let rows=e.def.getRows?.(e.context,p)||[];
+   const e=E.charts.get(id);if(!e)return;
+   const ctx=e.context||{},filters=Object.assign({},ctx.filters||{});
+   const meta={kind:'chart',chartId:id,scopeVersion:ctx.scopeVersion,sourceRows:ctx.data||null};
+   const title=e.def.title||id;
+   let rows=e.def.getRows?.(ctx,p)||[];
    if(p?.name)rows=rows.filter(r=>String(r[0])===String(p.name)||String(r[0]).startsWith(String(p.name)+' · '));
    const headers=E.chartHeaders(e,rows);
-   WB.shell?.openModal({title:`${e.def.title||id}${p?.name?' · '+p.name:' · 明细'}`,subtitle:E.periodLabel(e.context.filters),body:rows.length?`<div class="table-scroll"><table class="data-table"><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(x=>`<td>${esc(x??'—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:'<div class="empty">当前对象暂无可展示明细</div>',footer:`<button class="btn" data-close>关闭</button>${rows.length?'<button class="btn primary" id="downloadChartDetail">导出当前明细</button>':''}`});
-   document.getElementById('downloadChartDetail')?.addEventListener('click',()=>E.downloadCSV(`${e.def.title}_${p?.name||'明细'}.csv`,[...headers,'查询条件','数据性质'],rows.map(r=>[...r,E.filterLabel(e.context.filters),'合成样例'])));
+   WB.shell?.openModal({title:`${title}${p?.name?' · '+p.name:' · 明细'}`,subtitle:E.periodLabel(filters),body:rows.length?`<div class="table-scroll"><table class="data-table"><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(x=>`<td>${esc(x??'—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:'<div class="empty">当前对象暂无可展示明细</div>',footer:`<button class="btn" data-close>关闭</button>${rows.length?'<button class="btn primary" id="downloadChartDetail">导出当前明细</button>':''}`});
+  document.getElementById('downloadChartDetail')?.addEventListener('click',()=>E.downloadCSV(`${title}_${p?.name||'明细'}.csv`,[...headers,'查询条件','数据来源'],rows.map(r=>[...r,E.filterLabel(filters),e.def?.sourceLabel||'合成样例']),meta));
  };
- E.downloadCSV=(name,headers,rows)=>{
-   const cell=v=>{let s=v==null?'':typeof v==='object'?JSON.stringify(v):String(v);if(/^[=+\-@]/.test(s))s="'"+s;return /[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;};
-   const text='\uFEFF'+[headers,...rows].map(r=>r.map(cell).join(',')).join('\r\n');
-   const blob=new Blob([text],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name.replace(/[\\/:*?"<>|]/g,'_');document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);WB.shell?.toast(`已生成 ${a.download} · ${rows.length}条 · UTF-8 BOM`);return {name:a.download,blob,text};
+ E.downloadCSV=(name,headers,rows,meta)=>{
+   const guard=E.exportGuard(rows,meta);
+   if(!guard.ok){WB.shell?.toast?.(guard.reason);return {ok:false,reason:guard.reason};}
+   const p=WBAccess.current();
+   const allHeaders=[...headers,'角色/身份','数据范围','数据性质'];
+   const allRows=rows.map(r=>[...r,p.roleLabel+'／'+p.label,p.scopeLabel,'合成样例']);
+   const cell=v=>{let x=v==null?'':typeof v==='object'?JSON.stringify(v):String(v);if(/^[=+\-@]/.test(x))x="'"+x;return /[",\r\n]/.test(x)?'"'+x.replace(/"/g,'""')+'"':x;};
+   const text='\uFEFF'+[allHeaders,...allRows].map(r=>r.map(cell).join(',')).join('\r\n');
+   const blob=new Blob([text],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name.replace(/[\\/:*?"<>|]/g,'_');document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
+   logEvent('export',name,true,'',{rows:rows.length});
+   WB.shell?.toast?.(`已生成 ${a.download} · ${rows.length}条 · UTF-8 BOM`);
+   return {ok:true,name:a.download,blob,text,rows:rows.length,headers:allHeaders};
  };
- E.exportChartRows=id=>{const e=E.charts.get(id);if(!e)return;const rows=e.def.getRows?.(e.context)||[];if(!rows.length)return WB.shell?.toast('暂无可导出数据');return E.downloadCSV(`${e.def.title||id}_${WB.state.month}.csv`,[...E.chartHeaders(e,rows),'查询条件','数据性质'],rows.map(r=>[...r,E.filterLabel(e.context.filters),'合成样例']));};
+ E.exportChartRows=id=>{
+   const e=E.charts.get(id);if(!e)return {ok:false,reason:'图表不存在'};
+   const ctx=e.context||{},filters=Object.assign({},ctx.filters||{});
+   const meta={kind:'chart',chartId:id,scopeVersion:ctx.scopeVersion,sourceRows:ctx.data||null};
+   const rows=e.def.getRows?.(ctx)||[];
+   const guard=E.exportGuard(rows,meta);
+   if(!guard.ok){WB.shell?.toast?.(guard.reason);return guard;}
+  return E.downloadCSV(`${e.def.title||id}_明细.csv`,[...E.chartHeaders(e,rows),'查询条件','数据来源'],rows.map(r=>[...r,E.filterLabel(filters),e.def?.sourceLabel||'合成样例']),meta);
+ };
  E.exportChart=async id=>{
-   const e=E.charts.get(id);if(!e)return;const copy=v=>Array.isArray(v)?v.map(copy):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,copy(x)])):v;const original=copy(e.lastOption||{});
+   const e=E.charts.get(id);if(!e||!e.chart)return {ok:false,reason:'图表不存在'};
+   const ctx=e.context||{},meta={kind:'chart',chartId:id,scopeVersion:ctx.scopeVersion,sourceRows:ctx.data||null};
+   const rowsOf=()=>e.def.getRows?.(ctx)||[];
+   const src=()=>(ctx.data&&ctx.data.length?ctx.data:rowsOf());
+   const pre=E.exportGuard(src(),meta);
+   if(!pre.ok){WB.shell?.toast?.(pre.reason);return pre;}
+   const copy=v=>Array.isArray(v)?v.map(copy):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,copy(x)])):v;const original=copy(e.lastOption||{});
    const exported=copy(original);exported.animation=false;exported.backgroundColor='#FFFFFF';(exported.series||[]).forEach(s=>{s.label={...(s.label||{}),show:true,fontSize:s.label?.fontSize||10,color:s.label?.color||'#354B5C'};if(s.type==='pie')s.labelLine={...(s.labelLine||{}),show:true};});
    let url;
    try{e.chart.setOption(exported,false);url=e.chart.getDataURL({type:'png',pixelRatio:2,backgroundColor:'#FFFFFF',excludeComponents:['toolbox']});}finally{e.chart.setOption(original,true);}
    const image=await new Promise((resolve,reject)=>{const i=new Image();i.onload=()=>resolve(i);i.onerror=reject;i.src=url;});
-   const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height+142;const c=canvas.getContext('2d');c.fillStyle='#FFFFFF';c.fillRect(0,0,canvas.width,canvas.height);c.fillStyle='#317FC2';c.fillRect(0,0,10,canvas.height);c.fillStyle='#172B3A';c.font='bold 30px "Microsoft YaHei",sans-serif';c.fillText(e.def.title||id,38,48);c.fillStyle='#536C80';c.font='18px "Microsoft YaHei",sans-serif';const summary=E.filterLabel(e.context.filters);c.fillText(summary.length>95?summary.slice(0,95)+'…':summary,38,85);c.drawImage(image,0,104);c.fillStyle='#758697';c.font='16px "Microsoft YaHei",sans-serif';c.fillText(`演示数据｜本地模拟｜源系统只读　数据截至 ${D.asOf}`,38,canvas.height-17);
-   const blob=await new Promise(r=>canvas.toBlob(r,'image/png'));if(!blob)throw new Error('PNG生成失败');const link=URL.createObjectURL(blob),a=document.createElement('a');a.href=link;a.download=`${e.def.title||id}_带数值标签.png`.replace(/[\\/:*?"<>|]/g,'_');document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(link),2000);WB.shell?.toast(`已导出 ${a.download} · 含数值标签与查询条件水印`);return {name:a.download,blob};
+  const canvas=document.createElement('canvas');canvas.width=image.width;const sourceLabel=e.def.sourceLabel||'';const footerH=sourceLabel?24:0;canvas.height=image.height+142+footerH;const c=canvas.getContext('2d');c.fillStyle='#FFFFFF';c.fillRect(0,0,canvas.width,canvas.height);c.fillStyle='#317FC2';c.fillRect(0,0,10,canvas.height);c.fillStyle='#172B3A';c.font='bold 30px "Microsoft YaHei",sans-serif';c.fillText(e.def.title||id,38,48);c.fillStyle='#536C80';c.font='18px "Microsoft YaHei",sans-serif';const summary=E.filterLabel(e.context.filters);c.fillText(summary.length>95?summary.slice(0,95)+'…':summary,38,85);c.drawImage(image,0,104);c.fillStyle='#758697';c.font='16px "Microsoft YaHei",sans-serif';if(sourceLabel)c.fillText(`数据来源=${sourceLabel}`,38,canvas.height-17);c.fillText(`演示数据｜本地模拟｜源系统只读　数据截至 ${D.asOf}`,38,canvas.height-17-footerH);
+   const blob=await new Promise(r=>canvas.toBlob(r,'image/png'));if(!blob)throw new Error('PNG生成失败');
+   const post=E.exportGuard(src(),meta);
+   if(!post.ok||meta.scopeVersion!==E.scopeVersion()){logEvent('export','chart-png',false,'异步导出期间数据范围已变更',{});WB.shell?.toast?.('数据范围已变更，导出已中止');return {ok:false,reason:'数据范围已变更，导出已中止'};}
+   const link=URL.createObjectURL(blob),a=document.createElement('a');a.href=link;a.download=`${e.def.title||id}_带数值标签.png`.replace(/[\\/:*?"<>|]/g,'_');document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(link),2000);logEvent('export',a.download,true,'',{rows:src().length});WB.shell?.toast(`已导出 ${a.download} · 含数值标签与查询条件水印`);return {name:a.download,blob};
  };
  document.addEventListener('click',e=>{const csv=e.target.closest('[data-chart-csv]');if(csv)E.exportChartRows(csv.dataset.chartCsv);const png=e.target.closest('[data-chart-png]');if(png)E.exportChart(png.dataset.chartPng);});
  window.addEventListener('resize',()=>{E.charts.forEach(e=>e.chart.resize());});
+ // 身份切换：范围版本变化即失效全部缓存与图表上下文；旧异步结果按版本丢弃。
+ WBAccess.onChange(snap=>{
+   E.clearFactCache();E.clearScopeCache();if(E.clearLazyCharts)E.clearLazyCharts();
+   WB.revision++;WB.scopeVersion=snap.scopeVersion;
+   E.charts.forEach((_,id)=>{try{E.refreshChart(id);}catch(error){console.error('范围变更后图表刷新失败',id,error);}});
+   WB.listeners.forEach(fn=>{try{fn(WB.state);}catch(error){console.error('视图订阅刷新失败',error);}});
+ });
+ WB.scopeVersion=WBAccess.current().scopeVersion;
  WB.subscribe=fn=>{WB.listeners.add(fn);return()=>WB.listeners.delete(fn);};
 })();
