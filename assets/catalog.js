@@ -68,11 +68,10 @@ window.WB_CATALOG={
     },
     {
       "id": "drill",
-      "name": "指标分析下钻",
-      "domains": ["HOME", "KPI", "USER", "METER", "ALERT", "PROJECT", "AR"],
+      "name": "营销指标分析",
+      "domains": ["HOME", "KPI", "USER", "METER", "PROJECT", "AR"],
       "count": 0,
-      "group": "经营总览",
-      "hidden": true
+      "group": "经营总览"
     },
     {
       "id": "dma",
@@ -87,8 +86,14 @@ window.WB_CATALOG={
       "count": 0
     },
     {
+      "id": "alert",
+      "name": "预警",
+      "domains": ["ALERT"],
+      "count": 0
+    },
+    {
       "id": "work",
-      "name": "工单预警",
+      "name": "工单管理",
       "domains": ["WORK"],
       "count": 0
     },

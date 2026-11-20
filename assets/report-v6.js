@@ -90,7 +90,7 @@
     if (statusEl) { statusEl.remove(); statusEl = null; }
   }
 
-  /* ---------- 导出上下文锁定：身份 / 范围版本 / 查询条件 / 手填版本 ---------- */
+  /* ---------- 导出上下文锁定：身份 / 范围版本 / 查询条件 / 手填版本 / 指标可见范围 ---------- */
   function manualVersionNow() {
     const S = window.WBSupplement;
     if (!isFn(S, 'version')) return null;
@@ -114,6 +114,7 @@
       scopeLabel: snap.scopeLabel || '',
       stateJson: stateJson(),
       manualVersion: manualVersionNow(),
+      visibilityVersion: window.WBAnalysisAccess.version(),
       at: Date.now()
     };
   }
@@ -128,6 +129,7 @@
     try { current = stateJson(); } catch (_) { return '查询条件状态不可读'; }
     if (current !== lock.stateJson) return '查询条件（范围/期间/口径）已变更';
     if (manualVersionNow() !== lock.manualVersion) return '单位手填数据版本已变更';
+    if (window.WBAnalysisAccess.version() !== lock.visibilityVersion) return '指标可见范围已变更';
     return '';
   }
 
@@ -636,7 +638,7 @@ a{color:inherit;text-decoration:none}
     parts.push('</ol></nav><main>');
     model.chapters.forEach(ch => {
       parts.push('<section class="chapter" id="ch-' + pad2(ch.no) + '"><h2><span class="ch-no">' + pad2(ch.no) + '</span>' + esc(ch.title) + '</h2>');
-      if (!ch.blocks.length) parts.push('<div class="empty-box">本章无数据块。</div>');
+      if (!ch.blocks.length) parts.push('<div class="empty-box">当前角色和组织层级无可见内容。</div>');
       ch.blocks.forEach((block, bi) => parts.push(blockHtml(ch, bi, block, model, pngMap)));
       parts.push('</section>');
     });
@@ -681,7 +683,7 @@ a{color:inherit;text-decoration:none}
     let pngCount = 0;
     try {
       const A = requireAnalysis();
-      showStatus('正在锁定导出上下文（身份 / 范围 / 查询 / 手填版本）…');
+      showStatus('正在锁定导出上下文（身份 / 范围 / 查询 / 手填版本 / 指标可见范围）…');
       lock = captureLock();
       await tick();
       showStatus('正在构建月报 18 章模型…');

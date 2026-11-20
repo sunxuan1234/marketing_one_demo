@@ -57,6 +57,9 @@ window.WBMap = (() => {
   }
   const inScopeCode = code => !accessReady() ? true : scopeCodes().has(code);
   const metricApplicable = () => state.metric !== 'loss_rate_pct';
+  // V7 角色×层级可见性：与首页地图选择器同源映射（分析注册表默认条目）；WBAnalysisAccess 懒加载，缺失时不收紧（与首页一致）。
+  const POLICY_ITEM = { sold_vol: ['sold', 'sold.cum5'], registered_count: ['reg', 'reg.total'], avg_price_yuan: ['price', 'price.compare'], charge_rate_pct: ['charge', 'charge.cum'], loss_rate_pct: ['loss', 'loss.group10'] };
+  const policyVisible = key => { const va = window.WBAnalysisAccess; const pair = POLICY_ITEM[key]; if (!va || !pair) return true; return va.itemVisible(pair[0], pair[1], window.WB.state); };
 
   function displayValue(key, value) {
     if (value == null || !Number.isFinite(+value)) return null;
@@ -83,7 +86,7 @@ window.WBMap = (() => {
     return (D?.adminRegions || []).map(item => {
       const inScope = inScopeCode(item.code);
       const t = inScope ? totals({ ...f, admin: item.code }) : { count: 0 };
-      const raw = inScope && applicable && t.count ? (t[key] ?? null) : null;
+      const raw = inScope && applicable && t.count && policyVisible(key) ? (t[key] ?? null) : null;
       return {
         code: item.code,
         name: item.name,
@@ -108,7 +111,7 @@ window.WBMap = (() => {
       const codes = (item.parents || item.regions || item.zones || []);
       const inScope = !accessReady() ? true : codes.some(code => inScopeCode(code));
       const t = inScope ? totals({ ...f, functional: item.code }) : { count: 0 };
-      const raw = inScope && applicable && t.count ? (t[key] ?? null) : null;
+      const raw = inScope && applicable && t.count && policyVisible(key) ? (t[key] ?? null) : null;
       return {
         code: item.code,
         name: item.name,
@@ -161,17 +164,18 @@ window.WBMap = (() => {
       return `<div style="font-size:14px;font-weight:600;margin-bottom:6px">${esc(name)}</div><div style="color:#758697">非当前身份责任范围 · 不提供数值</div>`;
     }
     const status = functional ? '功能区独立空间筛选 · 仅本范围' : statusLabel(row);
-    const value = !metricApplicable() ? '本级不适用' : row.count ? `${fmt(row.displayValue, m.displayDecimals)} ${m.displayUnit}` : '源数据缺失（非0）';
+    const value = !policyVisible(state.metric) ? '不在当前可见范围' : !metricApplicable() ? '本级不适用' : row.count ? `${fmt(row.displayValue, m.displayDecimals)} ${m.displayUnit}` : '源数据缺失（非0）';
     const lines = [
       `<div style="font-size:14px;font-weight:600;margin-bottom:6px">${esc(name)}</div>`,
       `<div style="color:#758697;margin-bottom:6px">${esc(status)}</div>`,
       `<div><strong>${esc(m.label)}：</strong>${esc(value)}</div>`
     ];
     if (row.count) {
-      lines.push(`<div>售水量：${fmt(displayValue('sold_vol', row.totals.sold_vol), 2)} 万m³</div>`);
-      lines.push(`<div>收费率：${row.totals.charge_rate_pct == null ? '待核' : fmt(row.totals.charge_rate_pct, 2) + '%'}　产销差率：行政区级不适用</div>`);
-      lines.push(`<div>售水均价：${fmt(row.totals.avg_price_yuan, 3)} 元/m³</div>`);
-      lines.push(`<div>注册用户数：${fmt(row.totals.registered_count, 0)} 户</div>`);
+      // 明细逐项按策略门禁；产销差率行政区级不适用是既定文案、不含数值，仅在 loss 可见时保留。
+      if (policyVisible('sold_vol')) lines.push(`<div>售水量：${fmt(displayValue('sold_vol', row.totals.sold_vol), 2)} 万m³</div>`);
+      if (policyVisible('charge_rate_pct')) lines.push(`<div>收费率：${row.totals.charge_rate_pct == null ? '待核' : fmt(row.totals.charge_rate_pct, 2) + '%'}${policyVisible('loss_rate_pct') ? '　产销差率：行政区级不适用' : ''}</div>`);
+      if (policyVisible('avg_price_yuan')) lines.push(`<div>售水均价：${fmt(row.totals.avg_price_yuan, 3)} 元/m³</div>`);
+      if (policyVisible('registered_count')) lines.push(`<div>注册用户数：${fmt(row.totals.registered_count, 0)} 户</div>`);
     } else {
       lines.push('<div style="color:#8A949C">本范围该区域缺数，不按0处理</div>');
     }
@@ -265,6 +269,8 @@ window.WBMap = (() => {
   }
 
   function csvRows(rows) {
+    // 指标隐藏时无可导出行，引擎据此禁用导出入口。
+    if (!policyVisible(state.metric)) return [];
     const m = metric(state.metric);
     return rows.filter(row => row.visible && row.inScope !== false).map(row => [row.name, row.count ? row.rawValue : null, `${m.unit}｜${statusLabel(row)}`]);
   }
@@ -299,6 +305,10 @@ window.WBMap = (() => {
         }
         if (!row.count) {
           WB.shell?.toast?.(`${row.name}当前Filter无可用事实，缺数不按0处理`);
+          return;
+        }
+        if (!policyVisible(state.metric)) {
+          WB.shell?.toast?.('该指标不在当前可见范围');
           return;
         }
         if (options.onDrill) options.onDrill({ type: functional ? 'functional' : 'admin', code, name: row.name, metric: state.metric, totals: row.totals });

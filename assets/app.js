@@ -1,14 +1,15 @@
-/* V5应用：身份范围守卫、显式查询与本页导航；不再用通用预览伪装功能实现。 */
+/* V7应用：身份范围守卫、显式查询与本页导航；不再用通用预览伪装功能实现。 */
 (()=>{
  const D=WB_DATA,C=WB_CATALOG,E=WB.engine,V=WBViews,esc=E.esc;
  const App=window.WBApp={modules:C.modules,current:'home',started:false};let appliedHash='';let lastScopeVersion=null;let identityUnsubscribe=null;
- const desc={home:'集团五指标总览 · 分公司分区地图 · 点击下钻',drill:'九组指标分析下钻：售水量 / 注册用户 / 产销差率 / 单价 / 收费率 / 表务督查 / 数据预警异常 / 工程项目督查 / 应收账款',dma:'分区计量、总分表关系与采集数据',forecast:'售水量预测下钻到线路',work:'工单预警与督查',data:'数据源、同步批次与基础信息异常',report:'业务报表目录与月报十八章导出',auth:'组织架构、账号、角色与数据权限',set:'参数配置、指标口径、计划值与操作日志'};
+const desc={home:'集团五指标总览 · 分公司分区地图 · 点击下钻',drill:'营销指标分析：售水量 / 注册用户 / 产销差率 / 单价 / 收费率 / 水表信息 / 抄表信息七组核心侧导航，另有数据预警异常 / 工程项目督查 / 应收账款组内工具',dma:'分区计量、总分表关系与采集数据',forecast:'售水量预测下钻到线路',alert:'异常状态水表 / 抄表异常 / 表务异常 / 违规立户 / 流程异常与预警规则',work:'工单管理：源工单状态、办理记录与督查',data:'数据源、同步批次与基础信息异常',report:'业务报表目录与月报十八章导出',auth:'组织架构、账号、角色与数据权限',set:'参数配置、指标口径、计划值与操作日志'};
  const dimensions=['company','org','admin','nature','industry','caliberMm','meterType','team','line'];
  const fields={company:'经营单位',org:'组织节点',admin:'行政区',nature:'用水性质',industry:'所属行业',caliberMm:'水表口径',meterType:'水表类型'};
  /* 每页自声明本页查询条件：无则不渲染（首页/用户查询各有自有工具条） */
  const pageFields={
   home:{dims:['company','admin','org'],time:false},
   drill:{dims:['company','org','admin','nature','industry','caliberMm','meterType'],time:true},
+ alert:{dims:['company','org','admin','nature','industry','caliberMm','meterType'],time:true},
   dma:{dims:['company','period'],time:true},
   forecast:{dims:['company','period'],time:true},
   work:{dims:['company','period'],time:true},
@@ -123,7 +124,9 @@ const scopeOnlyKeys=['company','org','admin','functional','booklet','nature','in
   document.getElementById('globalFilters').innerHTML='';
   page.innerHTML=refusalHtml(guard);
   const back=page.querySelector('[data-return-home]');if(back)back.onclick=()=>App.navigate('home');
-  document.title=`范围限制｜营销一体化V5`;
+  /* 拒绝态导航集中在此处理：render 守卫分支与 App.refuse 直调共用，子链接不得残留陈旧激活。 */
+  WB.shell.setActiveNav(App.current,{denied:true});
+  document.title=`范围限制｜营销一体化V7`;
   WB.shell.announce('该节点不在当前责任范围，未加载其数据');
   logRefusal(guard);
  }
@@ -184,10 +187,17 @@ const scopeOnlyKeys=['company','org','admin','functional','booklet','nature','in
  App.openFunction=id=>{const f=C.functions.find(f=>f.id===id);if(f?.route)App.navigate(f.route,f.params||{});else WB.shell.toast('此项暂无独立页面');};
  App.apply=()=>render(false);App.render=render;
  /* 身份切换协调：保留时间/口径/指标/报表分类/当前模块，清空可能越界的筛选、分页、选择、弹层与下钻 */
- const PRESERVE_PARAMS=['period','caliber','month','start','end','metric','report','tab','function','group','item','dim','view','compare'];
+ const PRESERVE_PARAMS=['period','caliber','month','start','end','metric','report','tab','function','group','item','dim','view','compare','group2','item2','dim2','view2'];
+ let visibilityEditorAllowed=false;
+ const canEditVisibility=()=>Boolean(access()?.can('analysis.visibility.write',{orgNodeId:WBOrg.ROOT_ID}));
  function onIdentityChange(snapshot){
   const version=snapshot&&snapshot.scopeVersion!=null?Number(snapshot.scopeVersion):scopeVersion();
-  if(lastScopeVersion!==null&&version===lastScopeVersion)return;
+  const canEdit=canEditVisibility(),editChanged=canEdit!==visibilityEditorAllowed;
+  visibilityEditorAllowed=canEdit;
+  if(lastScopeVersion!==null&&version===lastScopeVersion){
+   if(editChanged&&App.current==='auth')render(false);
+   return;
+  }
   lastScopeVersion=version;
   const parsed=parse(),keep={};
   PRESERVE_PARAMS.forEach(key=>{const value=parsed.q.get(key);if(value!=null&&value!=='')keep[key]=value;});
@@ -212,7 +222,7 @@ const scopeOnlyKeys=['company','org','admin','functional','booklet','nature','in
   }
   const params=Object.fromEntries(parsed.q.entries());
   const guard=scopeGuard(params);
-  if(guard.denied){appliedHash=location.hash;WB.shell.setActiveNav(App.current);renderRefusal(guard);WB.shell.refreshIcons();if(scroll)window.scrollTo({top:0,behavior:'instant'});return;}
+  if(guard.denied){appliedHash=location.hash;renderRefusal(guard);WB.shell.refreshIcons();if(scroll)window.scrollTo({top:0,behavior:'instant'});return;}
   if(changed){
    /* URL 初始化/清理只在真正发生 hash 导航时执行；同模块的查询应用（#applyFilters→render(false)）不得重置查询。 */
    if(parsed.id==='home'||parsed.id==='drill'){
@@ -224,11 +234,13 @@ const scopeOnlyKeys=['company','org','admin','functional','booklet','nature','in
        if(!parsed.q.has('line')){WB.state.line='';}
      }
    }
+   /* V7 下钻深链：hash 未显式给出的框架参数不继承上一次状态（省略即默认）；共享筛选/周期仍按上方规则保留。 */
+   if(parsed.id==='drill'){['group','item','dim','view','compare','group2','item2','dim2','view2','g2','i2','d2','frame','reportMode','metric'].forEach(k=>{if(!parsed.q.has(k))WB.state[k]='';});}
    parsed.q.forEach((v,k)=>{if(allowed.has(k))WB.state[k]=v;});appliedHash=location.hash;
    WB.state.functional=parsed.q.get('functional')||'';WB.state.booklet=parsed.q.get('booklet')||'';
   }WB.state.layer='SOURCE';const valid=queryKeys(App.current);dimensions.filter(k=>!valid.includes(k)&&!['team','line'].includes(k)).forEach(k=>WB.state[k]='');
-  E.clearCharts();WB.currentTable={headers:[],rows:[]};WB.shell.closeLayers();const page=document.getElementById('page'),global=document.getElementById('globalFilters'),main=document.getElementById('main');const summary=document.getElementById('scopeSummary');if(summary&&main.firstElementChild!==summary)main.insertBefore(summary,main.firstElementChild);if(global.parentElement!==main||global.nextElementSibling!==page)main.insertBefore(global,page);queryPanel();WB.shell.setActiveNav(App.current);document.title=`${module(App.current).name}｜营销一体化V6`;
-  try{page.innerHTML='';let result;switch(App.current){case'home':result=WBHome.renderHome();break;case'drill':result=window.WBAnalysis?WBAnalysis.render():WBHome.renderDrill();break;default:result=V['render'+({dma:'Dma',forecast:'Forecast',work:'Work',data:'Data',report:'Report',auth:'Auth',set:'Set'}[App.current])]();}
+  E.clearCharts();WB.currentTable={headers:[],rows:[]};WB.shell.closeLayers();const page=document.getElementById('page'),global=document.getElementById('globalFilters'),main=document.getElementById('main');const summary=document.getElementById('scopeSummary');if(summary&&main.firstElementChild!==summary)main.insertBefore(summary,main.firstElementChild);if(global.parentElement!==main||global.nextElementSibling!==page)main.insertBefore(global,page);queryPanel();WB.shell.setActiveNav(App.current);document.title=`${module(App.current).name}｜营销一体化V7`;
+ try{switch(App.current){case'home':result=window.WBHome?window.WBHome.renderHome():V.renderHome();break;case'drill':result=window.WBAnalysis?window.WBAnalysis.render():{html:'<div class="notice danger">营销指标分析模块未加载。</div>'};break;case'alert':result=window.WBBusiness?window.WBBusiness.renderAlert():{html:'<div class="notice danger">预警模块未加载。</div>'};break;default:result=V['render'+{dma:'Dma',forecast:'Forecast',work:'Work',data:'Data',report:'Report',auth:'Auth',set:'Set'}[App.current]]();}
    if(typeof result==='string')result={html:result};if(result&&result.html!==undefined)page.innerHTML=result.html;if(!page.querySelector('.page-heading'))page.insertAdjacentHTML('afterbegin',heading(module(App.current)));if(App.current==='drill'){const sharedSlot=page.querySelector('[data-an6-shared-filters]');if(sharedSlot)sharedSlot.appendChild(global);}if(result&&typeof result.mount==='function')result.mount();const moduleSearchButton=document.getElementById('moduleSearch');if(moduleSearchButton)moduleSearchButton.onclick=App.openSearch;WB.shell.refreshIcons();const scopeHomeButton=page.querySelector('[data-return-home]');if(scopeHomeButton)scopeHomeButton.onclick=()=>App.navigate('home');if(scroll)window.scrollTo({top:0,behavior:'instant'});
    const report=changed&&parsed.q.get('report');if(report)document.querySelector(`[data-preview-report="${CSS.escape(report)}"]`)?.click();
   }catch(error){console.error('页面加载失败',App.current,error);page.insertAdjacentHTML('beforeend',`<div class="notice danger">页面加载失败：${esc(error.message)}</div>`);}
@@ -247,7 +259,9 @@ const scopeOnlyKeys=['company','org','admin','functional','booklet','nature','in
  App.coverage=()=>({modules:C.modules.length,reports:C.reports.length,charts:E.charts.size,current:App.current,facts:D.facts.length,frozen:D.isSourceFrozen});
  function start(){if(App.started)return;App.started=true;WB.shell.init({modules:C.modules,activeModule:parse().id,onNavigate:App.navigate});
  lastScopeVersion=scopeVersion();
+ visibilityEditorAllowed=canEditVisibility();
  const A=access();if(A&&typeof A.onChange==='function')identityUnsubscribe=A.onChange(onIdentityChange);
+ document.addEventListener('wb:analysis-visibility-change',()=>render(false));
  render(false);addEventListener('hashchange',()=>render());window.__WB_READY__=true;}
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
 })();

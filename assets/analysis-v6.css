@@ -226,8 +226,6 @@
 .an6-table tbody td { padding: 8px 12px; border-bottom: 1px solid var(--an6-line); color: var(--an6-text); white-space: nowrap; }
 .an6-table tbody tr:nth-child(even) { background: var(--an6-paper); }
 .an6-table tbody tr:hover { background: var(--an6-aqua-soft); }
-.an6-table tbody tr.is-dim { cursor: pointer; }
-.an6-table tbody tr.is-dim:hover td:first-child { color: var(--an6-deep-2); font-weight: 700; }
 .an6-table tbody tr.is-user { cursor: pointer; }
 .an6-table tfoot td { padding: 9px 12px; font-weight: 700; background: var(--an6-teal-soft); color: var(--an6-ink); border-top: 2px solid var(--an6-teal); white-space: nowrap; }
 .an6-acct { display: inline-flex; align-items: center; gap: 8px; }
@@ -239,6 +237,12 @@
 }
 .an6-profile svg { width: 12px; height: 12px; }
 .an6-profile:hover { background: #CBEEF9; transform: translateY(-1px); }
+.an6-context-link {
+  appearance: none; border: 0; padding: 0; background: none;
+  color: var(--an6-deep-2); font: inherit; cursor: pointer; text-align: left;
+  text-decoration: underline; text-underline-offset: .2em;
+}
+.an6-context-link:hover { color: var(--an6-teal); }
 
 /* 备注 / 元信息 / 空态 */
 .an6-note {
@@ -313,6 +317,8 @@
 .an6-rank-period b { color: var(--an6-ink); font-weight: 600; }
 .an6-rank-scroll { overflow: auto; max-height: 380px; max-width: 100%; border: 1px solid var(--an6-line); border-radius: 10px; }
 .an6-rank-table { width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 820px; }
+.an6-context-table { min-width: 0; }
+.an6-context-table tbody td:nth-child(2) { white-space: normal; overflow-wrap: anywhere; }
 .an6-rank-table thead th {
   position: sticky; top: 0; z-index: 1; text-align: left; white-space: nowrap;
   background: linear-gradient(180deg, var(--an6-deep-2), var(--an6-deep-3)); color: #EAF6FD;
@@ -357,6 +363,7 @@
   .an6-seg button { flex: 1 1 0; justify-content: center; }
   .an6-frame-actions { width: 100%; margin-left: 0; }
   .an6-frame-actions .btn.xs { flex: 1 1 auto; justify-content: center; }
+  .an6-more { margin-left: auto; }
   .an6-chart { height: 300px; }
   .an6-shared-main { align-items: stretch; }
   .an6-shared-label { align-self: flex-start; }
@@ -372,4 +379,37 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .an6 *, .an6 *::before, .an6 *::after { transition: none !important; animation: none !important; }
+}
+
+/* ---------- Stage 3：更多操作披露 / 对比框收起 / 图表宽度策略 ---------- */
+/* 更多披露：锚定触发按钮向下展开；展开期间解除整框 overflow 裁剪（头栏自带上圆角），面板不被切。 */
+.an6-more { position: relative; display: inline-flex; flex: 0 0 auto; }
+.an6-more-panel {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 40;
+  display: flex; flex-direction: column; gap: 4px;
+  min-width: 196px; max-width: min(280px, calc(100vw - 32px)); padding: 6px;
+  background: var(--surface, #FFF); border: 1px solid var(--an6-line);
+  border-radius: 10px; box-shadow: 0 12px 30px rgba(11, 46, 74, .18);
+}
+.an6-more-panel[hidden] { display: none; }
+.an6-more-panel .btn.xs { flex: 0 0 auto; width: 100%; justify-content: flex-start; white-space: nowrap; }
+.an6-frame.is-more-open { overflow: visible; position: relative; z-index: 2; }
+.an6-frame.is-more-open .an6-frame-head { border-radius: calc(var(--an6-radius) - 1px) calc(var(--an6-radius) - 1px) 0 0; }
+/* 对比框收起：头栏减 padding、去底边框；摘要与展开/移除同排，窄屏自然换行。 */
+.an6-frame-head-collapsed { padding: 8px 14px; border-bottom: 0; }
+.an6-collapsed-summary {
+  flex: 1 1 210px; min-width: 0; margin: 0;
+  font-size: 12.5px; font-weight: 600; color: var(--an6-text); overflow-wrap: anywhere;
+}
+.an6-frame-head-collapsed .an6-frame-actions { flex: 0 0 auto; margin-left: 0; }
+.an6-frame-body[hidden] { display: none; }
+/* 图表宽度策略：默认单面板图限宽 960px 居中（仅宽窗口产生可测量收窄，图表仍 width:100% 填满包裹器）；
+   .is-wide 豁免整宽：data-an6-wide=composition（bar-share/dual-donut 多面板）或 density（≥12 类 cartesian）。 */
+.an6-chart-wrap { width: 100%; max-width: 960px; margin-inline: auto; min-width: 0; }
+.an6-chart-wrap.is-wide { max-width: none; }
+@media (max-width: 640px) {
+  .an6-frame-head-collapsed { padding: 8px 10px; }
+  .an6-collapsed-summary { flex: 1 1 100%; }
+  .an6-frame-head-collapsed .an6-frame-actions { width: 100%; }
+  .an6-more-panel { min-width: 176px; }
 }

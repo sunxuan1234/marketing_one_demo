@@ -752,8 +752,12 @@ V.renderWork=()=>{
  const protoMovements=(bounded=false)=>{const cutoff=`${WB.state.month}-31`;const periods=bounded?new Set(E.periods(WB.state)):null;return (protoData()?.warehouseMovements||[]).filter(row=>dimensionFilter(row)&&(!row.eventAt||String(row.eventAt)<=cutoff)&&(!periods||periods.has(String(row.period||row.eventAt).slice(0,7))));};
  const protoBooklets=type=>filtered((protoData()?.bookletEvents||[]).filter(row=>row.eventType===type),WB.state,'period').filter(row=>dimensionFilter(row));
  const protoStock=()=>{const latest=new Map();protoMovements().forEach(row=>{const prev=latest.get(row.meterId);if(!prev||String(row.eventAt)>String(prev.eventAt))latest.set(row.meterId,row);});return [...latest.values()];};
+ /* V7 指标可见范围：报表目录/预览/导出统一经 WBAnalysisAccess.reportVisible 判定（index 必载脚本，缺失即报错，不默认放行）。 */
+ const VA=()=>window.WBAnalysisAccess;
+ function reportVisible(id){return window.WBAnalysisAccess.reportVisible(id,WB.state);}
  const reportTemplateCache=new Map();
  function reportTemplate(id){
+  if(!reportVisible(id))return {available:false,headers:['数据项','状态'],rows:[],note:'当前角色与组织层级的指标可见范围未包含本报表所需指标，不计算数据。',sourceRows:[]};
   const key=[id,scopeVersion(),querySignature()].join('|');
   if(reportTemplateCache.has(key))return reportTemplateCache.get(key);
   const value=buildReportTemplate(id);
@@ -857,12 +861,16 @@ V.renderWork=()=>{
  }
 
  V.renderReport=()=>{
-  const reports=list(C.reports);
+  const allReports=list(C.reports);
+  /* V7：目录按指标可见范围过滤；预览/导出回调内再次判定，防止陈旧抽屉绕过。 */
+  const reports=allReports.filter(row=>reportVisible(row.id));
+  const hiddenReportCount=allReports.length-reports.length;
   /* 目录状态来自冻结清单：可预览 / 待接入（含原因）/ 不适用（缺册本维度）。 */
   /* 状态真源只有 Core 的 reportRuns.status/waitReason；catalog 只提供静态字段说明与册本维度要求。 */
   const notes=()=>{const value=C.reportAvailability||{};return {waiting:value.waiting||value.waitingReasons||{},needsBooklet:value.needsBooklet||[]};};
   const runStatus=()=>{const map=new Map();list(src('reportRuns')).forEach(row=>map.set(row.id,row));return map;};
   function reportState(id){
+   if(!reportVisible(id))return {status:'可见范围外',available:false,reason:'当前角色与组织层级的指标可见范围未包含本报表所需指标。',badge:'gray'};
    const note=notes(),scope=scopeOf(),run=runStatus().get(id),statusText=run&&run.status?String(run.status):'';
    if(!(scope.roots||[]).length)return {status:'范围未绑定',available:false,reason:'当前身份未绑定实际账号，报表不出数（P）；目录与字段定义仍可查看。',badge:'gray'};
    if((note.needsBooklet||[]).includes(id)&&!hasBooklet())return {status:'不适用',available:false,reason:'当前范围用户的册本字段为空，本报表不适用。',badge:'gray'};
@@ -872,10 +880,11 @@ V.renderWork=()=>{
    return {status:'可预览',available:true,reason:'',badge:'green'};
   }
   const categoryDef=chart({id:'C-REPORT-CATALOG',title:'报表目录按类别分布',subtitle:'按当前目录统计',dimensions:[],periodFilter:false,data:()=>reports,headers:['报表类别','报表数量(张)'],getOption:()=>basicBarOption(grouped(reports,'category').map(group=>({name:group.name,value:group.items.length})),{label:'报表数量',unit:'张',color:'#F58B3C'}),getRows:()=>grouped(reports,'category').map(group=>[group.name,group.items.length])});
-  const html=`<div class="notice">报表目录共 ${reports.length} 张，按当前身份范围展示；${reports.filter(row=>reportState(row.id).available).length} 张可预览，${reports.filter(row=>!reportState(row.id).available).length} 张待接入/不适用（含原因），缺册本维度时对应报表标记为不适用。抄见率按抄表任务口径计算。${risk('L2','待接入报表不生成明细；数据状态以当期样例为准')}</div><section class="kpi-grid four">${V.card('报表目录',fmt(reports.length),'张','当前目录','report')}${V.card('报表类别',fmt(new Set(reports.map(row=>row.category)).size),'类','按目录实际类别统计','layers','green')}${V.card('可查询报表',fmt(reports.filter(row=>reportState(row.id).available).length),'张','当前可预览','clipboard','orange')}${V.card('生成日志','待接入','','日志待接入','clock')}</section><section class="chart-grid"><div>${categoryDef.html}</div><section class="card"><div class="card-head"><span class="card-title-bar"></span><div><h2 class="card-title">口径与参数说明</h2><div class="card-subtitle">平台配置已拆分为独立「系统设置」页；此处仅保留影响报表口径的说明</div></div></div><div class="card-body quick-grid"><button type="button" class="quick-item" data-config="dictionary">指标口径与字典</button><button type="button" class="quick-item" data-config="parameters">报表参数</button></div></section></section><section class="card"><div class="card-head"><span class="card-title-bar"></span><div><h2 class="card-title">报表目录</h2><div class="card-subtitle">选择报表查看对应结果或数据状态</div></div><div class="card-head-actions"><select id="reportCategory" class="control compact" aria-label="报表类别"><option value="">全部类别</option>${[...new Set(reports.map(row=>row.category))].map(value=>`<option>${esc(value)}</option>`).join('')}</select><select id="reportCycle" class="control compact" aria-label="报表周期"><option value="">全部周期</option>${[...new Set(reports.map(row=>row.cycle))].map(value=>`<option>${esc(value)}</option>`).join('')}</select><button type="button" class="btn" data-export-current>导出目录</button></div></div><div id="reportCatalog"></div></section>`;
+ const html=`<div class="notice">报表目录共 ${reports.length} 张，按当前身份范围与指标可见范围展示；${reports.filter(row=>reportState(row.id).available).length} 张可预览，${reports.filter(row=>!reportState(row.id).available).length} 张待接入/不适用（含原因），缺册本维度时对应报表标记为不适用。抄见率按抄表任务口径计算。${hiddenReportCount?`另有 ${hiddenReportCount} 张因指标可见范围未列入目录。`:''}${risk('L2','待接入报表不生成明细；数据状态以当期样例为准')}</div><section class="kpi-grid four">${V.card('报表目录',fmt(reports.length),'张','当前目录','report')}${V.card('报表类别',fmt(new Set(reports.map(row=>row.category)).size),'类','按目录实际类别统计','layers','green')}${V.card('可查询报表',fmt(reports.filter(row=>reportState(row.id).available).length),'张','当前可预览','clipboard','orange')}${V.card('生成日志','待接入','','日志待接入','clock')}</section><section class="chart-grid"><div>${categoryDef.html}</div><section class="card"><div class="card-head"><span class="card-title-bar"></span><div><h2 class="card-title">口径与参数说明</h2><div class="card-subtitle">平台配置已拆分为独立「系统设置」页；此处仅保留影响报表口径的说明</div></div></div><div class="card-body quick-grid"><button type="button" class="quick-item" data-config="dictionary">指标口径与字典</button><button type="button" class="quick-item" data-config="parameters">报表参数</button></div></section></section><section class="card"><div class="card-head"><span class="card-title-bar"></span><div><h2 class="card-title">报表目录</h2><div class="card-subtitle">选择报表查看对应结果或数据状态</div></div><div class="card-head-actions"><select id="reportCategory" class="control compact" aria-label="报表类别"><option value="">全部类别</option>${[...new Set(reports.map(row=>row.category))].map(value=>`<option>${esc(value)}</option>`).join('')}</select><select id="reportCycle" class="control compact" aria-label="报表周期"><option value="">全部周期</option>${[...new Set(reports.map(row=>row.cycle))].map(value=>`<option>${esc(value)}</option>`).join('')}</select><button type="button" class="btn" data-export-current>导出目录</button></div></div><div id="reportCatalog"></div></section>`;
   function selectedReports(){const category=document.getElementById('reportCategory').value,cycle=document.getElementById('reportCycle').value;return reports.filter(row=>(!category||row.category===category)&&(!cycle||row.cycle===cycle));}
   function draw(){const rows=selectedReports(),rawRows=rows.map(row=>[row.id,row.name,row.category,row.cycle,row.scope,reportState(row.id).status]);stampTable('report','报表目录',['报表ID','报表名称','类别','周期','数据范围','数据状态'],rawRows,src('reportRuns'));document.getElementById('reportCatalog').innerHTML=V.table('reportList',['报表ID','报表名称','类别','周期','数据范围','数据状态','操作'],rows.map(row=>{const state=reportState(row.id);return [text(row.id),text(row.name),text(row.category),text(row.cycle),text(row.scope),`<span class="badge ${state.badge}">${esc(state.status)}</span>`,`<button type="button" class="btn xs" data-preview-report="${esc(row.id)}">${state.available?'预览 / 下载':'查看说明'}</button>`];}));document.querySelectorAll('[data-preview-report]').forEach(button=>button.onclick=()=>preview(rows.find(row=>row.id===button.dataset.previewReport)));}
   function preview(report){
+   if(!reportVisible(report.id)){S().toast('当前指标可见范围未包含该报表，已拒绝预览');return;}
    const state=reportState(report.id),template=reportTemplate(report.id);
    const rows=template.rows||[],periodKey=['P-RPT-004','P-RPT-005'].includes(report.id)?'swapN':report.id==='P-RPT-012'?'zeroN':null;
    const rawN=periodKey?Number(WB.state[periodKey]):null,currentN=periodKey?([2,3].includes(rawN)?rawN:2):null,selector=(state.available&&periodKey)?`<label class="field">对比周期<select id="reportPeriodN" class="control"><option value="2" ${currentN===2?'selected':''}>2期</option><option value="3" ${currentN===3?'selected':''}>3期</option></select></label>`:'';
@@ -888,6 +897,7 @@ V.renderWork=()=>{
    const generation=E.tableExportMeta?E.tableExportMeta('report',template.sourceRows||[],E.scopeVersion(),(A()?.current?.()||{}).personaId):{scopeVersion:E.scopeVersion(),sourceRows:template.sourceRows||[],kind:'report',period:String(WB.state.month||''),filters:{...WB.state}};
    const reportMonth=String(WB.state.month||'');
    document.getElementById('downloadReport').onclick=()=>{
+    if(!reportVisible(report.id)){S().toast('当前指标可见范围未包含该报表，已拒绝导出');return;}
     if(!rows.length)return;
    const result=E.downloadCSV(`${report.name}_${reportMonth}.csv`,outHeaders,outRows,generation);
     if(result&&result.ok===false)S().toast(denyText(result.reason,'当前范围无权导出该报表'));
@@ -914,6 +924,112 @@ V.renderWork=()=>{
  }
  
  /* ===== 平台组织账号与权限（AUTH） ===== */
+ /* V7 指标可见范围配置（角色 × 组织层级）：草稿仅页面内存；保存经 WBAnalysisAccess.save 校验并派发策略事件，由 App 统一重绘。 */
+ const visibilityState={roleId:'',level:'',groupId:'',draft:null,draftRole:'',draftLevel:''};
+ function visibilityGroups(){const groups=window.WBAnalysis&&window.WBAnalysis.GROUPS;return Array.isArray(groups)?groups:[];}
+ function visibilitySnapshot(va,roleId,level){
+  const snap=va&&typeof va.settings==='function'?va.settings(roleId,level):null;
+  return {groups:new Set(list(snap&&snap.groups).map(String)),items:new Set(list(snap&&snap.items).map(String))};
+ }
+ function sameIdSet(a,b){if(a.size!==b.size)return false;for(const value of a)if(!b.has(value))return false;return true;}
+ function visibilitySection(){
+  const va=VA(),access=A(),roles=list(access&&access.roles?access.roles():[]),levels=list(va&&va.levels),groups=visibilityGroups();
+  const writeCheck=access&&access.canWithReason?access.canWithReason('analysis.visibility.write',{orgNodeId:O()&&O().ROOT_ID})||{ok:false,reason:'权限模块未加载'}:{ok:false,reason:'权限模块未加载'};
+  const canWrite=!!writeCheck.ok;
+  const currentRole=(access&&access.current?access.current():null)||{};
+  if(!roles.some(role=>role.id===visibilityState.roleId))visibilityState.roleId=roles.some(role=>role.id===currentRole.roleId)?currentRole.roleId:(roles[0]&&roles[0].id)||'';
+  if(!levels.some(level=>level.id===visibilityState.level))visibilityState.level=(levels[0]&&levels[0].id)||'';
+  if(!groups.some(group=>group.id===visibilityState.groupId))visibilityState.groupId=(groups[0]&&groups[0].id)||'';
+  const saved=visibilitySnapshot(va,visibilityState.roleId,visibilityState.level);
+  if(!canWrite||!visibilityState.draft||visibilityState.draftRole!==visibilityState.roleId||visibilityState.draftLevel!==visibilityState.level){
+   visibilityState.draft={groups:new Set(saved.groups),items:new Set(saved.items)};
+   visibilityState.draftRole=visibilityState.roleId;visibilityState.draftLevel=visibilityState.level;
+  }
+  const draft=visibilityState.draft;
+  const group=groups.find(entry=>entry.id===visibilityState.groupId)||null;
+  const items=list(group&&group.items);
+  const roleLabel=(roles.find(role=>role.id===visibilityState.roleId)||{}).label||visibilityState.roleId||'—';
+  const levelLabel=(levels.find(level=>level.id===visibilityState.level)||{}).label||visibilityState.level||'—';
+  const dirtyNow=()=>canWrite&&(!sameIdSet(draft.groups,saved.groups)||!sameIdSet(draft.items,saved.items));
+  const groupHiddenNow=()=>draft.groups.has(visibilityState.groupId);
+  const optionHtml=(entries,selected)=>entries.map(entry=>`<option value="${esc(entry.id)}" ${entry.id===selected?'selected':''}>${esc(entry.label||entry.name||entry.id)}</option>`).join('');
+  const ready=!!va&&levels.length>0&&groups.length>0;
+  const matrix=ready?`<label class="check-field"><input type="checkbox" data-visibility-group-shown ${groupHiddenNow()?'':'checked'} ${canWrite?'':'disabled'}>显示指标组「${esc(group?group.name:'')}」<span class="muted">（隐藏后组内分析项一并不可见）</span></label><div class="form-grid" style="margin-top:6px">${items.map(item=>`<label class="check-field"><input type="checkbox" data-visibility-item="${esc(item.id)}" ${draft.items.has(item.id)?'':'checked'} ${canWrite&&!groupHiddenNow()?'':'disabled'}>${esc(item.label||item.id)}</label>`).join('')}</div><div class="field-help" data-visibility-group-note style="margin-top:6px"></div>`:emptyBlock('指标可见范围未加载','请确认 analysis-access.js 与分析目录已加载。');
+  const html=`<section class="card" id="v7VisibilityCard"><div class="card-head"><span class="card-title-bar"></span><div><h2 class="card-title">指标可见范围</h2><div class="card-subtitle">按角色 × 组织层级配置指标组与分析项可见性；默认全部可见（继承），隐藏指标组优先于组内单独设置。配置仅保存在当前页面内存，刷新后恢复默认。</div></div><div class="card-head-actions"><span class="badge gray" data-visibility-readonly-badge style="${canWrite?'display:none':''}">只读</span><span class="badge orange" data-visibility-dirty-badge style="${dirtyNow()?'':'display:none'}">未保存</span><button type="button" class="btn" data-visibility-reset-group>恢复该组默认</button><button type="button" class="btn" data-visibility-cancel>放弃修改</button><button type="button" class="btn primary" data-visibility-save>保存（内存）</button></div></div><div class="card-body"><div class="form-grid three"><label class="field">角色<select class="control" data-visibility-role ${dirtyNow()?'disabled':''}>${optionHtml(roles,visibilityState.roleId)}</select></label><label class="field">组织层级<select class="control" data-visibility-level ${dirtyNow()?'disabled':''}>${optionHtml(levels,visibilityState.level)}</select></label><label class="field">指标组<select class="control" data-visibility-group>${optionHtml(groups,visibilityState.groupId)}</select></label></div><div class="notice ${canWrite?(dirtyNow()?'warning':'v4-tip'):'warning'}" role="note" data-visibility-status style="margin-top:10px"></div><div data-visibility-matrix style="margin-top:10px">${matrix}</div></div></section>`;
+  function mount(){
+   const card=document.getElementById('v7VisibilityCard');if(!card)return;
+   const roleSelect=card.querySelector('[data-visibility-role]'),levelSelect=card.querySelector('[data-visibility-level]'),groupSelect=card.querySelector('[data-visibility-group]');
+   const saveButton=card.querySelector('[data-visibility-save]'),resetButton=card.querySelector('[data-visibility-reset-group]'),cancelButton=card.querySelector('[data-visibility-cancel]');
+   const statusBox=card.querySelector('[data-visibility-status]'),groupNote=card.querySelector('[data-visibility-group-note]');
+   const readonlyBadge=card.querySelector('[data-visibility-readonly-badge]'),dirtyBadge=card.querySelector('[data-visibility-dirty-badge]');
+   const groupCheck=card.querySelector('[data-visibility-group-shown]');
+   const itemChecks=Array.from(card.querySelectorAll('[data-visibility-item]'));
+   function statusHtml(){
+    const parts=[];
+    if(!va)parts.push('<strong>可见范围模块未加载。</strong>请确认 analysis-access.js 已加载。');
+    else if(!canWrite)parts.push(`<strong>当前身份只读。</strong>配置需集团范围身份（如部管理员），并在顶部身份面板开启指标可见范围配置（演示）。${writeCheck.reason?`原因：${esc(writeCheck.reason)}。`:''}`);
+    else if(dirtyNow())parts.push('<strong>有未保存修改。</strong>角色与组织层级已锁定，请先保存，或点「放弃修改」恢复为已保存配置。');
+    else parts.push('草稿与已保存配置一致；勾选调整先进入草稿，点「保存（内存）」后生效。');
+    parts.push(`配置对象：${esc(roleLabel)} × ${esc(levelLabel)}；已保存隐藏：指标组 ${saved.groups.size} 个、分析项 ${saved.items.size} 项${saved.groups.size+saved.items.size===0?'（空规则，全部可见）':''}。`);
+    return parts.join(' ');
+   }
+   function groupNoteHtml(){
+    if(!group)return '';
+    if(groupHiddenNow())return `指标组已隐藏：组内 ${items.length} 项分析项一并不可见；各项单独勾选保留为草稿，恢复组显示后继续生效。`;
+    return `指标组可见；组内 ${items.length} 项，单独隐藏 ${items.filter(item=>draft.items.has(item.id)).length} 项。取消勾选分析项仅隐藏该项，保存后生效。`;
+   }
+   function refresh(){
+    const dirty=dirtyNow(),hidden=groupHiddenNow();
+    if(roleSelect)roleSelect.disabled=dirty;
+    if(levelSelect)levelSelect.disabled=dirty;
+    if(saveButton){saveButton.disabled=!canWrite||!ready;saveButton.title=canWrite?'保存当前角色与层级的可见范围（仅内存）':(writeCheck.reason||'当前身份无配置权限');}
+    if(resetButton){resetButton.disabled=!canWrite||!ready;resetButton.title='将所选指标组及其分析项恢复为默认全部可见（继承），保存后生效';}
+    if(cancelButton){cancelButton.disabled=!dirty;cancelButton.title=dirty?'放弃未保存修改，恢复为已保存配置':'当前没有未保存修改';}
+    if(groupCheck){groupCheck.checked=!hidden;groupCheck.disabled=!canWrite;}
+    itemChecks.forEach(input=>{input.checked=!draft.items.has(input.dataset.visibilityItem);input.disabled=!canWrite||hidden;});
+    if(statusBox){statusBox.innerHTML=statusHtml();statusBox.className=`notice ${canWrite?(dirty?'warning':'v4-tip'):'warning'}`;}
+    if(groupNote)groupNote.innerHTML=groupNoteHtml();
+    if(readonlyBadge)readonlyBadge.style.display=canWrite?'none':'';
+    if(dirtyBadge)dirtyBadge.style.display=dirty?'':'none';
+   }
+   function rebuild(resetDraft,focusSelector){
+    if(resetDraft)visibilityState.draft=null;
+    const current=document.getElementById('v7VisibilityCard');if(!current)return;
+    const next=visibilitySection();
+    current.outerHTML=next.html;next.mount();
+    if(focusSelector){const control=document.querySelector(focusSelector);if(control)control.focus();}
+   }
+   if(roleSelect)roleSelect.onchange=()=>{visibilityState.roleId=roleSelect.value;rebuild(true,'[data-visibility-role]');};
+   if(levelSelect)levelSelect.onchange=()=>{visibilityState.level=levelSelect.value;rebuild(true,'[data-visibility-level]');};
+   if(groupSelect)groupSelect.onchange=()=>{visibilityState.groupId=groupSelect.value;rebuild(false,'[data-visibility-group]');};
+   if(groupCheck)groupCheck.onchange=()=>{if(groupCheck.checked)draft.groups.delete(visibilityState.groupId);else draft.groups.add(visibilityState.groupId);refresh();};
+   itemChecks.forEach(input=>input.onchange=()=>{const itemId=input.dataset.visibilityItem;if(input.checked)draft.items.delete(itemId);else draft.items.add(itemId);refresh();});
+   if(saveButton)saveButton.onclick=()=>{
+    if(!canWrite)return S().toast(denyText(writeCheck.reason,'当前身份无权配置指标可见范围'));
+    if(!va||typeof va.save!=='function')return S().toast('可见范围模块未加载，无法保存');
+    if(!dirtyNow())return S().toast('指标可见范围未变化，未产生改动');
+    const result=va.save(visibilityState.roleId,visibilityState.level,{groups:Array.from(draft.groups),items:Array.from(draft.items)})||{ok:false,reason:'保存未返回结果'};
+    if(!result.ok)return S().toast(denyText(result.reason,'指标可见范围未保存'));
+    S().toast('指标可见范围已保存（仅内存）');
+   };
+   if(resetButton)resetButton.onclick=()=>{
+    if(!canWrite)return S().toast(denyText(writeCheck.reason,'当前身份无权配置指标可见范围'));
+    const overridden=draft.groups.has(visibilityState.groupId)||items.some(item=>draft.items.has(item.id));
+    if(!overridden)return S().toast('该组已为默认继承状态，无需恢复');
+    draft.groups.delete(visibilityState.groupId);
+    items.forEach(item=>draft.items.delete(item.id));
+    refresh();
+    S().toast('已将该组恢复为默认（全部可见），保存后生效');
+   };
+   if(cancelButton)cancelButton.onclick=()=>{
+    if(!dirtyNow())return;
+    rebuild(true,null);
+    S().toast('已放弃未保存修改，恢复为已保存配置');
+   };
+   refresh();
+  }
+  return {html,mount};
+ }
  V.renderAuth=()=>{
   const access=A();
   const current=access?.current?.()||null;
@@ -951,12 +1067,14 @@ V.renderWork=()=>{
   const personaRows=personas.map(persona=>[`${esc(persona.name||'未命名')}（${esc(persona.label||persona.roleId||'—')}）`,text(persona.roleId||'—'),text(persona.bindingLabel||persona.scopeLabel||'—'),text(persona.rangeStatus||'—'),
    current&&current.personaId===persona.id?'<span class="badge green">当前身份</span>':persona.demo?'<span class="badge gray">演示绑定</span>':'<span class="badge gray">虚拟身份（源未核对账号）</span>']);
   const roleHeaders=['角色','代号','数据范围（原文）','权限依据'];
+  const visibility=visibilitySection();
   const html=`<section class="notice v4-tip" role="note">${S()?.icon('shield')||''}<div><strong>平台组织账号与权限（A 原型）</strong><div class="muted">8 类角色按组织节点做行级隔离；身份切换在顶部身份面板完成，本页只读展示。平台演示账号仅用于演示平台侧写操作，真实账号与 SSO 尚未接入，不在原型创建真实凭据。</div></div></section>
   <section class="kpi-grid four">${V.card('组织节点',String(owned.length),'个',`当前身份可见；可导入 ${importable} 个；待确认 ${pending} 个`,'building')}${V.card('平台演示账号',String(accounts.length),'个','真实账号 0 个（SSO 未接入）','users','green')}${V.card('角色',String(roles.length||8),'个','集团领导至员工共 8 类','role','orange')}${V.card('演示身份',String(personas.length),'个',`当前身份：${(current&&current.label)||'—'}`,'shield')}</section>
   <section class="card"><div class="card-head"><span class="card-title-bar"></span><div><h2 class="card-title">组织架构</h2><div class="card-subtitle">集团 → 经营单位 → 营业所 → 班组 → 线路；册本是用户行维度而非组织节点；候选节点不进入授权树；范围外节点只保留名称与编号，不提供数据与操作</div></div></div><div class="card-body">${treeRows.length?V.table('v5OrgTree',['组织节点','节点编号','节点类型','下属节点','数据范围'],treeRows):emptyBlock('组织树未加载','请确认 organization.js 已加载。')}</div></section>
   <section class="card"><div class="card-head"><span class="card-title-bar"></span><div><h2 class="card-title">平台演示账号</h2><div class="card-subtitle">按账号 ID 操作；新增、停用与重置密码仅在具备对应权限时可用</div></div><div class="card-head-actions"><button type="button" class="btn primary" id="v5AddAccount" ${createTargets.length?'':'disabled'}>＋ 新增账号</button></div></div><div class="card-body">${accountRows.length?V.table('v5Accounts',['姓名','所属单位','角色','账号状态','操作'],accountRows):emptyBlock('当前范围无平台演示账号','账号按组织归属隔离，当前身份范围内没有可管理的演示账号。')}
     <div class="notice v4-tip" role="note" style="margin-top:10px">${S()?.icon('shield')||''}<div><strong>真实账号与 SSO</strong><div class="muted">源系统账号、统一认证与单点登录尚未接入：真实账号 0 个，未授权项保持空白（P），不按默认放行。</div></div></div></div></section>
   <section class="card"><div class="card-head"><span class="card-title-bar"></span><div><h2 class="card-title">角色与数据权限</h2><div class="card-subtitle">8 类角色对应不同数据范围；下属单位、班组与线路范围由组织归属与责任线路推导</div></div></div><div class="card-body">${roleRows.length?V.table('v5RoleTable',roleHeaders,roleRows):emptyBlock('角色未加载','请确认 access.js 已加载。')}</div></section>
+  ${visibility.html}
   <section class="card"><div class="card-head"><span class="card-title-bar"></span><div><h2 class="card-title">演示身份</h2><div class="card-subtitle">虚构身份；未绑定实际账号的身份数据范围为空白（P），仅在显式演示身份下开放演示写能力</div></div></div><div class="card-body">${personaRows.length?V.table('v5PersonaTable',['身份','角色','数据范围','范围状态','当前'],personaRows):emptyBlock('身份未加载','请确认 demo-profiles.js 与 access.js 已加载。')}</div></section>`;
   return {html,mount(){
    S().refreshIcons&&S().refreshIcons();
@@ -1014,6 +1132,7 @@ V.renderWork=()=>{
     if(!result.ok)return S().toast(denyText(result.reason,'当前身份无权重置密码'));
     S().toast(result.message||'已记录重置密码操作（演示，不产生真实凭据）');rerender();
    });
+   visibility.mount();
   }};
  };
 

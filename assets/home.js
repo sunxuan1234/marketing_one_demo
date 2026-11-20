@@ -330,8 +330,51 @@ window.WBHome = (() => {
     if (plan == null || !plan || t.sold_vol == null) return null;
     return t.sold_vol / plan * 100;
   }
+  /* V7 角色×层级指标可见性：WBAnalysisAccess 提供组/条目规则（默认空=全部可见，组隐藏优先）。
+     头条指标映射分析注册表默认条目；个人显示开关只叠加收敛，不能解锁角色隐藏的指标。 */
+  const HEADLINE_ITEM = { sold_vol: 'sold.cum5', registered_count: 'reg.total', charge_rate_pct: 'charge.cum', avg_price_yuan: 'price.compare', loss_rate_pct: 'loss.group10' };
+  const REGISTRY_GROUPS = ['sold', 'reg', 'loss', 'price', 'charge', 'meter', 'reading', 'alert', 'project', 'ar'];
+  const MAP_METRIC_KEYS = ['sold_vol', 'registered_count', 'avg_price_yuan', 'charge_rate_pct'];
+  const analysisAccess = () => window.WBAnalysisAccess || null;
+  function nodeAtFilters(f) {
+    const id = f?.orgNodeId || '';
+    if (id && inScopeNode(id)) return nodeOf(id);
+    return effectiveNode();
+  }
+  const lossApplicableFor = f => { const node = nodeAtFilters(f); return !!node && isUnitOrGroup(node); };
+  function roleMetricVisible(key, f) {
+    const access = analysisAccess();
+    if (!access || !metricMeta[key]) return true;
+    return access.itemVisible(metricMeta[key].group, HEADLINE_ITEM[key], f) !== false;
+  }
+  const metricAllowed = (key, f) => (key !== 'loss_rate_pct' || lossApplicableFor(f)) && roleMetricVisible(key, f);
+  const allowedMetrics = f => Object.keys(metricMeta).filter(key => metricAllowed(key, f));
+  const firstAllowedMetric = f => allowedMetrics(f)[0] || null;
+  function anyGroupVisible(f) {
+    const access = analysisAccess();
+    if (!access) return true;
+    return REGISTRY_GROUPS.some(groupId => access.groupVisible(groupId, f) !== false);
+  }
+  const allowedMapMetrics = f => MAP_METRIC_KEYS.filter(key => roleMetricVisible(key, f));
+  function planItemId(f, scope) {
+    if (scope === 'children') return 'sold.planRegion';
+    return typeOf(nodeAtFilters(f)) === 'group' ? 'sold.planGroup' : 'sold.planRegion';
+  }
+  function planVisible(f, scope) {
+    const access = analysisAccess();
+    if (!access) return true;
+    return access.itemVisible('sold', planItemId(f, scope), f) !== false;
+  }
+  function mapLabelText(key, totals) {
+    if (key === 'sold_vol') return `${fmt(wan(totals.sold_vol), 1)} 万m³`;
+    if (key === 'registered_count') return `${fmt(totals.registered_count, 0)} 户`;
+    if (key === 'avg_price_yuan') return `${fmt(totals.avg_price_yuan, 3)} 元/m³`;
+    if (key === 'charge_rate_pct') return totals.charge_rate_pct == null ? '待核' : `${fmt(totals.charge_rate_pct, 2)}%`;
+    return totals.loss_rate_pct == null ? '待核' : `${fmt(totals.loss_rate_pct, 2)}%`;
+  }
+
   function metricVisibleCount() {
-    const keys = Object.keys(metricMeta).filter(key => key !== 'loss_rate_pct' || lossApplicable());
+    const keys = allowedMetrics(filters());
     const A = window.WB_ADMIN;
     if (!A?.metrics) return keys.length;
     const visible = A.metrics().filter(item => item && item.visible !== false).map(item => item.key ?? item);
@@ -341,7 +384,7 @@ window.WBHome = (() => {
     const hasData = !!t.count;
     const previous = aggregate(priorYearFilters(f));
     const yoy = t.yoy_growth_pct == null ? '—' : `${t.yoy_growth_pct > 0 ? '+' : ''}${fmt(t.yoy_growth_pct, 2)}%`;
-    const planText = planApplicable() && t.sold_vol != null && planCompletion(t) != null ? `${fmt(planCompletion(t), 2)}%` : '未分解到本级';
+    const planText = !planVisible(f, 'self') ? '—' : planApplicable() && t.sold_vol != null && planCompletion(t) != null ? `${fmt(planCompletion(t), 2)}%` : '未分解到本级';
     const supplyMissing = t.supply_vol == null;
     const items = [
       { key: 'sold_vol', icon: 'water', tone: 'blue', value: wan(t.sold_vol), unit: '万m³', digits: 2, left: '计划完成', leftValue: planText, right: '同比', rightValue: yoy, toneValue: t.yoy_growth_pct > 0 ? 'up' : t.yoy_growth_pct < 0 ? 'down' : '' },
@@ -354,20 +397,18 @@ window.WBHome = (() => {
     const visible = A?.metrics
       ? A.metrics().filter(item => item && item.visible !== false).map(item => item.key ?? item)
       : items.map(item => item.key);
-    let availableItems = items.filter(item => visible.includes(item.key));
-    if (!lossApplicable()) availableItems = availableItems.filter(item => item.key !== 'loss_rate_pct');
-    if (!availableItems.length) availableItems = items.slice(0, 1);
+    let availableItems = items.filter(item => visible.includes(item.key) && metricAllowed(item.key, f));
+    if (!availableItems.length) return '<div class="empty" style="grid-column:1/-1">当前角色与层级暂无可见指标</div>';
     const displayItems = hasData ? availableItems : availableItems.map(item => ({ ...item, value: null, leftValue: '—', rightValue: '—' }));
     const planNode = effectiveNode();
     const planAllowed = canPlan(planNode);
     return displayItems.map(item => {
       const meta = metricMeta[item.key];
-      return `<button type="button" class="kpi-card wb-kpi-button wb-tone-${item.tone}" data-drill-metric="${item.key}" aria-label="进入${meta.label}">
+      return `<button type="button" class="kpi-card wb-kpi-button wb-tone-${item.tone}" data-drill-metric="${item.key}" aria-label="进入${meta.label}">${item.key === 'sold_vol' && planAllowed && planVisible(f, 'self') ? '<span class="wb-plan-entry" data-plan-entry role="button" tabindex="0" aria-label="手工填报计划值">✎</span>' : ''}
         <div class="wb-kpi-top"><span class="wb-kpi-icon">${icon(item.icon)}</span><div class="wb-kpi-heading"><span class="wb-kpi-label">${meta.label}</span><span class="wb-kpi-period">${item.key === 'registered_count' ? '期末存量' : esc(f.period || '当前期间')}</span></div><span class="wb-kpi-arrow">${icon('chevronRight')}</span></div>
         <div class="wb-kpi-value-row"><strong class="wb-kpi-value numeric">${fmt(item.value, item.digits)}</strong><span class="wb-kpi-unit">${item.unit}</span></div>
         <div class="wb-kpi-comparisons"><span><small>${item.left}</small><strong>${esc(item.leftValue)}</strong></span><span><small>${item.right}</small><strong class="${item.toneValue || ''}">${esc(item.rightValue)}</strong></span></div>
         <div class="wb-kpi-card-footer"><span>进入指标分析</span><span>查看明细与对比</span></div>
-        ${item.key === 'sold_vol' && planAllowed ? `<span class="wb-kpi-edit" role="button" tabindex="0" data-plan-entry="1" aria-label="手工填报计划值" title="手工填报计划值（演示）">✎</span>` : ''}
       </button>`;
     }).join('');
   }
@@ -387,12 +428,14 @@ window.WBHome = (() => {
           const extra = {};
           if (node) extra.orgNodeId = node.id;
           if (window.WBApp?.current === 'drill' && WB.state.admin) extra.admin = WB.state.admin;
-          navigate('drill', metricDrillParams(metric, extra));
+          const params = metricDrillParams(metric, extra);
+          if (params) navigate('drill', params);
         });
       });
     });
     document.querySelectorAll('[data-wb-filter-label]').forEach(el => { el.textContent = E?.filterLabel ? E.filterLabel(f) : ''; });
-    document.querySelectorAll('[data-loss-section], [data-loss-nav], [data-special-tab="loss"]').forEach(el => { el.style.display = lossApplicable() ? '' : 'none'; });
+    const showLoss = lossApplicable() && roleMetricVisible('loss_rate_pct', f);
+    document.querySelectorAll('[data-loss-section], [data-loss-nav], [data-special-tab="loss"]').forEach(el => { el.style.display = showLoss ? '' : 'none'; });
     bindPlanEntries();
     const toggle = document.getElementById('homeMetricToggle');
     if (toggle) toggle.textContent = `${metricVisibleCount()} 项`;
@@ -419,16 +462,25 @@ window.WBHome = (() => {
      使刷新深链不丢全局筛选；再清空上一组残留帧键、覆盖 group/metric，最后 merge extra（orgNodeId/维度筛选）。
      清帧在合并上下文之后、extra 最后，避免旧 frame 键复活；键仍由 App.allowed 过滤、scopeGuard 校验授权。 */
   function metricDrillParams(metric, extra = {}) {
-    const key = metricMeta[metric] ? metric : 'sold_vol';
     const params = { ...filters() };
     ['item', 'dim', 'view', 'compare', 'frame', 'reportMode', 'g2', 'i2', 'd2', 'group2', 'item2', 'dim2', 'view2'].forEach(stateKey => { params[stateKey] = ''; });
-    params.group = metricMeta[key].group;
-    params.metric = key;
-    return Object.assign(params, extra);
+    Object.assign(params, extra);
+    // 目的地上下文校验：请求指标在目的地不可见时改选第一个可见头条指标。
+    const key = metricMeta[metric] && metricAllowed(metric, params) ? metric : firstAllowedMetric(params);
+    if (key) {
+      params.group = metricMeta[key].group;
+      params.metric = key;
+      return params;
+    }
+    // 无可见头条指标但仍有其他分析组可见：走通用组织下钻（#/drill?orgNodeId=），不带指标参数。
+    if (anyGroupVisible(params)) { params.group = ''; params.metric = ''; return params; }
+    return null;
   }
 
   function mapDrill(item) {
-    const params = { metric: item.metric, admin: '', functional: '' };
+    const f = filters();
+    const metric = roleMetricVisible(item.metric, f) ? item.metric : (allowedMapMetrics(f)[0] || '');
+    const params = { metric, admin: '', functional: '' };
     params[item.type] = item.code;
     navigate('home', params);
   }
@@ -459,6 +511,7 @@ window.WBHome = (() => {
   let adminMapCreated = false;
   let adminMapElement = null;
   let lastAdminRows = [];
+  let homeMapControlsOpen = true;
 
   function companyCenter(name) {
     const company = (D.companies || []).find(item => item.name === name || item.full === name);
@@ -488,50 +541,57 @@ window.WBHome = (() => {
 
   function rankMetricOptions() {
     return Object.entries(rankMetricMeta)
-      .filter(([key]) => key !== 'loss_rate_pct' || lossApplicable())
+      .filter(([key]) => metricAllowed(key, filters()))
       .map(([key, meta]) => `<option value="${key}" ${homeRankMetric === key ? 'selected' : ''}>${meta.label}</option>`).join('');
   }
 
   function homeHeroHtml() {
-    const metricOptions = [['sold_vol', '售水量分析'], ['registered_count', '注册用户分析'], ['avg_price_yuan', '单价分析'], ['charge_rate_pct', '收费率分析']]
-      .map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
+    const f = filters();
+    const metricOptions = [['sold_vol', '售水量分析'], ['registered_count', '注册用户分析'], ['avg_price_yuan', '单价分析'], ['charge_rate_pct', '收费率分析']].filter(([value]) => roleMetricVisible(value, f)).map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
     return `<div class="home-hero">
       <div class="home-map-canvas is-3d" id="homeMapCanvas">
         <div id="C-HOME-COMPANY" class="home-company-map"></div>
         <div id="C-HOME-01" class="home-echarts" hidden></div>
+        <div id="homeAdminMapEmpty" style="position:absolute;inset:0;z-index:6;display:none;align-items:center;justify-content:center;background:#F4F8FC;color:#5B6B7B;font-size:13px">当前角色与层级暂无可见地图指标</div>
         <div class="home-map-tip" id="homeMapTip" hidden></div>
       </div>
       <div class="home-map-toolbar">
-        <span class="hmt-label">本页查询</span>
-        <label>时段<select id="homePeriod" class="control compact" aria-label="统计时段">${['当月','年内累计','近5年','近10年','自定义'].map(value => `<option value="${value}" ${WB.state.period === value ? 'selected' : ''}>${value}</option>`).join('')}</select></label>
-        <label id="homeStartWrap" ${WB.state.period === '自定义' ? '' : 'hidden'}>起始<input type="month" id="homeStart" class="control compact" value="${esc(WB.state.start || '2023-01')}" aria-label="起始月份"></label>
-        <label>${WB.state.period === '自定义' ? '截止' : '月份'}<input type="month" id="homeMonth" class="control compact" value="${esc(WB.state.month || '2026-10')}" aria-label="基准月份"></label>
-        <label>指标显示<button type="button" class="btn xs" id="homeMetricToggle" aria-expanded="false">${metricVisibleCount()} 项</button></label>
-        <label>范围<select id="homeNodeSelect" class="control compact" aria-label="当前范围层级">${nodeOptions()}</select></label>
-        <label>口径<select id="homeCaliber" class="control compact" aria-label="时间口径">${['业务账期','财务自然月'].map(value => `<option value="${value}" ${WB.state.caliber === value ? 'selected' : ''}>${value}</option>`).join('')}</select></label>
-        <span class="hmt-sep"></span>
-        <span>地图视角</span>
-        <div class="segmented" id="homeMapViews" aria-label="地图视角">
-          <button type="button" data-home-view="company" class="active">层级地图</button>
-          <button type="button" data-home-view="admin">行政区</button>
+        <button type="button" class="hmt-fold" id="homeMapControlsToggle" aria-expanded="${homeMapControlsOpen}" aria-controls="homeMapControls">${homeMapControlsOpen ? '收起筛选' : '展开筛选'}</button>
+        <div class="hmt-rows" id="homeMapControls"${homeMapControlsOpen ? '' : ' hidden'}>
+          <div class="hmt-row hmt-query">
+            <span class="hmt-label">本页查询</span>
+            <label>时段<select id="homePeriod" class="control compact" aria-label="统计时段">${['当月','年内累计','近5年','近10年','自定义'].map(value => `<option value="${value}" ${WB.state.period === value ? 'selected' : ''}>${value}</option>`).join('')}</select></label>
+            <label id="homeStartWrap" ${WB.state.period === '自定义' ? '' : 'hidden'}>起始<input type="month" id="homeStart" class="control compact" value="${esc(WB.state.start || '2023-01')}" aria-label="起始月份"></label>
+            <label>${WB.state.period === '自定义' ? '截止' : '月份'}<input type="month" id="homeMonth" class="control compact" value="${esc(WB.state.month || '2026-10')}" aria-label="基准月份"></label>
+            <label>指标显示<button type="button" class="btn xs" id="homeMetricToggle" aria-expanded="false">${metricVisibleCount()} 项</button></label>
+            <label>范围<select id="homeNodeSelect" class="control compact" aria-label="当前范围层级">${nodeOptions()}</select></label>
+            <label>口径<select id="homeCaliber" class="control compact" aria-label="时间口径">${['业务账期','财务自然月'].map(value => `<option value="${value}" ${WB.state.caliber === value ? 'selected' : ''}>${value}</option>`).join('')}</select></label>
+          </div>
+          <div class="hmt-row hmt-map">
+            <span>地图视角</span>
+            <div class="segmented" id="homeMapViews" aria-label="地图视角">
+              <button type="button" data-home-view="company" class="active">层级地图</button>
+              <button type="button" data-home-view="admin">行政区</button>
+            </div>
+            <span id="homeAdminControls" hidden style="display:none;gap:8px;align-items:center">
+              <label>指标<select id="wbMapMetric" class="control compact" aria-label="地图染色指标">${metricOptions}</select></label>
+              <div class="segmented" aria-label="行政区视角"><button type="button" data-map-view="main" class="active">主城区</button><button type="button" data-map-view="wide">市域</button></div>
+            </span>
+            <span class="hmt-sep"></span>
+            <span class="hmt-render" id="homeRenderWrap">渲染
+              <span class="segmented" id="homeRenderMode"><button type="button" data-home-render="2d">2D</button><button type="button" data-home-render="3d" class="active">2.5D</button></span>
+            </span>
+            <button type="button" class="btn xs" id="wbHomeExport">导出当前范围指标</button>
+            <span class="hmt-note">光晕＝方向性示意，不表示精确管辖边界；范围外单位只显示名称</span>
+          </div>
         </div>
-        <span id="homeAdminControls" hidden style="display:none;gap:8px;align-items:center">
-          <label>指标<select id="wbMapMetric" class="control compact" aria-label="地图染色指标">${metricOptions}</select></label>
-          <div class="segmented" aria-label="行政区视角"><button type="button" data-map-view="main" class="active">主城区</button><button type="button" data-map-view="wide">市域</button></div>
-        </span>
-        <span class="hmt-sep"></span>
-        <span class="hmt-render" id="homeRenderWrap">渲染
-          <span class="segmented" id="homeRenderMode"><button type="button" data-home-render="2d">2D</button><button type="button" data-home-render="3d" class="active">2.5D</button></span>
-        </span>
-        <button type="button" class="btn xs" id="wbHomeExport">导出当前范围指标</button>
-        <span class="hmt-note">光晕＝方向性示意，不表示精确管辖边界；范围外单位只显示名称</span>
       </div>
       <div class="home-kpi-overlay"><div class="kpi-grid wb-kpi-grid" data-wb-kpi-grid aria-label="${esc(levelLabel())}经营指标"></div></div>
       <aside class="home-rank-panel" aria-label="${esc(childTypeLabel())}横评">
         <div class="rh"><span id="homeRankTitle">${esc(childTypeLabel())}横评</span><span id="homeRankMetricText" class="rank-metric-text" hidden></span><select id="homeRankMetric" class="control compact" aria-label="排行指标">${rankMetricOptions()}</select></div>
         <div id="homeCompanyRank"></div>
       </aside>
-      <div class="home-drill-hint">点击${esc(childTypeLabel())}光晕进入该层级指标详情页（整页下钻）；hover 可预览本范围指标</div>
+      <div class="home-drill-hint">${allowedMetrics(f).length ? `点击${esc(childTypeLabel())}光晕进入该层级指标详情页（整页下钻）；hover 可预览本范围指标` : '当前角色与层级暂无可见指标，地图仅显示中性几何与名称'}</div>
     </div>`;
   }
 
@@ -644,6 +704,7 @@ window.WBHome = (() => {
     const self = !centers.length ? centerOfNode(node) : null;
     const shown = self ? [self] : centers;
     const totalsMap = nodeTotalsMap();
+    const permitted = allowedMetrics(filters());
     const hits = shown.map(center => ({
       name: '范围命中区', type: 'scatter', coordinateSystem: 'geo', z: 9, symbolSize: 46,
       data: [{ name: center.name, value: [center.lng, center.lat], nodeId: center.node?.id || '' }],
@@ -651,27 +712,36 @@ window.WBHome = (() => {
       label: { show: false }, tooltip: { show: true }, silent: !!center.self,
       emphasis: { disabled: true }
     }));
-    const cores = shown.map(center => ({
-      name: '范围中心', type: 'effectScatter', coordinateSystem: 'geo', z: 8, symbolSize: 14,
-      showEffectOn: 'emphasis', rippleEffect: { brushType: 'stroke', scale: 5, period: 4, color: hexA(center.color, 0.35) },
-      data: [{ name: center.name, value: [center.lng, center.lat], nodeId: center.node?.id || '' }],
-      itemStyle: { color: '#fff', borderColor: center.color, borderWidth: 3, shadowBlur: 14, shadowColor: hexA(center.color, 0.45) },
-      label: { show: false }, tooltip: { show: false }
-    }));
+    const cores = shown.map(center => {
+      const markerColor = permitted.length ? center.color : '#9AA9B7';
+      return {
+        name: '范围中心', type: 'effectScatter', coordinateSystem: 'geo', z: 8, symbolSize: 14,
+        showEffectOn: 'emphasis', rippleEffect: { brushType: 'stroke', scale: 5, period: 4, color: hexA(markerColor, 0.35) },
+        data: [{ name: center.name, value: [center.lng, center.lat], nodeId: center.node?.id || '' }],
+        itemStyle: { color: '#fff', borderColor: markerColor, borderWidth: 3, shadowBlur: 14, shadowColor: hexA(markerColor, 0.45) },
+        label: { show: false }, tooltip: { show: false }
+      };
+    });
     const centerPoint = shown.length ? [shown.reduce((sum, item) => sum + item.lng, 0) / shown.length, shown.reduce((sum, item) => sum + item.lat, 0) / shown.length] : undefined;
     nodeMapInstance.setOption({
       backgroundColor: 'transparent',
       geo: { map: 'zz-company-wide', roam: false, zoom: companyMapZoom, center: centerPoint, layoutCenter: ['50%', '50%'], layoutSize: '100%',
         itemStyle: { areaColor: '#E9F1F8', borderColor: '#C9DAE8', borderWidth: 1 },
         emphasis: { itemStyle: { areaColor: '#DFEAF5' }, label: { show: false } }, silent: true },
-      series: [...haloSeries(shown, totalsMap, true), ...hits, ...cores],
+      series: [...(permitted.length ? haloSeries(shown, totalsMap, true) : []), ...hits, ...cores],
       tooltip: { trigger: 'item', backgroundColor: 'rgba(255,255,255,.97)', borderColor: '#D7E6F4', textStyle: { color: '#1F2A37', fontSize: 12 }, extraCssText: 'box-shadow:0 16px 36px rgba(31,74,116,.20);border-radius:10px;',
         formatter: params => {
           const name = params.data?.name || params.name;
+          if (!permitted.length) return `<b>${esc(name)}</b><br/>当前角色与层级暂无可见指标`;
           const totals = totalsMap.get(name);
           if (!totals || !totals.count) return `<b>${esc(name)}</b><br/>当前范围缺数（不按0）`;
-          const loss = lossApplicable() ? `${totals.loss_rate_pct == null ? '缺数' : fmt(totals.loss_rate_pct, 2) + '%'}` : '本级不适用';
-          return `<b>${esc(name)}</b><br/>售水量：<b>${fmt(wan(totals.sold_vol), 1)} 万m³</b><br/>收费率：<b>${totals.charge_rate_pct == null ? '待核' : fmt(totals.charge_rate_pct, 2) + '%'}</b><br/>产销差率：${loss}<br/>售水均价：<b>${fmt(totals.avg_price_yuan, 3)} 元/m³</b><br/>注册用户：<b>${fmt(totals.registered_count, 0)} 户</b><br/><span style="color:#317FC2;font-size:11px">点击进入该层级下钻页</span>`;
+          const lines = [];
+          if (permitted.includes('sold_vol')) lines.push(`售水量：<b>${fmt(wan(totals.sold_vol), 1)} 万m³</b>`);
+          if (permitted.includes('charge_rate_pct')) lines.push(`收费率：<b>${totals.charge_rate_pct == null ? '待核' : fmt(totals.charge_rate_pct, 2) + '%'}</b>`);
+          if (permitted.includes('loss_rate_pct')) lines.push(`产销差率：${totals.loss_rate_pct == null ? '缺数' : fmt(totals.loss_rate_pct, 2) + '%'}`);
+          if (permitted.includes('avg_price_yuan')) lines.push(`售水均价：<b>${fmt(totals.avg_price_yuan, 3)} 元/m³</b>`);
+          if (permitted.includes('registered_count')) lines.push(`注册用户：<b>${fmt(totals.registered_count, 0)} 户</b>`);
+          return `<b>${esc(name)}</b><br/>${lines.join('<br/>')}<br/><span style="color:#317FC2;font-size:11px">点击进入该层级下钻页</span>`;
         } },
       animationDuration: 800
     }, true);
@@ -681,6 +751,7 @@ window.WBHome = (() => {
   function drawNodeLabels(centers) {
     if (!nodeMapInstance) return;
     const totalsMap = nodeTotalsMap();
+    const labelKey = firstAllowedMetric(filters());
     const graphics = [];
     centers.forEach(center => {
       let pixel = null;
@@ -689,7 +760,7 @@ window.WBHome = (() => {
       const [x, y] = pixel;
       const totals = totalsMap.get(center.name);
       const name = String(center.name).replace('郑州', '').replace('有限责任公司', '').replace('有限公司', '');
-      const value = !totals || !totals.count ? '缺数' : `${fmt(wan(totals.sold_vol), 1)} 万m³`;
+      const value = labelKey ? (!totals || !totals.count ? '缺数' : mapLabelText(labelKey, totals)) : '';
       const width = Math.max(96, Math.min(158, name.length * 13 + 16));
       const boxX = x - width / 2, boxY = y - 52;
       const clickable = !!center.node && !center.self && inScopeNode(center.node.id);
@@ -700,7 +771,7 @@ window.WBHome = (() => {
         style: { fill: 'rgba(255,255,255,.94)', stroke: 'rgba(201,218,232,.95)', lineWidth: 1, shadowBlur: 10, shadowColor: 'rgba(31,74,116,.12)' } });
       graphics.push({ type: 'text', z: 11, silent: !clickable, cursor: clickable ? 'pointer' : 'default', onclick: drill,
         style: { text: name, fill: '#1F2A37', fontSize: 12, fontWeight: 700, x: boxX + 8, y: boxY + 5 } });
-      graphics.push({ type: 'text', z: 11, silent: !clickable, cursor: clickable ? 'pointer' : 'default', onclick: drill,
+      if (value) graphics.push({ type: 'text', z: 11, silent: !clickable, cursor: clickable ? 'pointer' : 'default', onclick: drill,
         style: { text: value, fill: '#317FC2', fontSize: 11, fontWeight: 600, x: boxX + 8, y: boxY + 19 } });
     });
     outsideCompanyLabels().forEach(center => {
@@ -723,6 +794,7 @@ window.WBHome = (() => {
 
   function drillNode(nodeId) {
     if (!nodeId || !inScopeNode(nodeId)) return;
+    if (!anyGroupVisible({ ...filters(), orgNodeId: nodeId })) { WB.shell?.toast?.('该层级暂无可见分析指标，可在首页切换层级'); return; }
     if (window.WBApp?.current === 'drill') { navigate('drill', { orgNodeId: nodeId }); return; }
     navigate('drill', metricDrillParams(analysisMetric, { orgNodeId: nodeId }));
   }
@@ -756,12 +828,22 @@ window.WBHome = (() => {
   function renderScopeRanking() {
     const target = document.getElementById('homeCompanyRank');
     if (!target) return;
-    const metric = rankMetricMeta[homeRankMetric] ? homeRankMetric : 'sold_vol';
+    if (homeMapView === 'admin') return;
+    const allowed = Object.keys(rankMetricMeta).filter(key => metricAllowed(key, filters()));
+    const metric = allowed.includes(homeRankMetric) ? homeRankMetric : (allowed[0] || null);
     const select = document.getElementById('homeRankMetric');
-    if (select) { select.hidden = false; select.innerHTML = rankMetricOptions(); select.value = metric; }
     const metricText = document.getElementById('homeRankMetricText');
-    if (metricText) metricText.hidden = true;
     const title = document.getElementById('homeRankTitle');
+    if (!metric) {
+      if (select) select.hidden = true;
+      if (metricText) metricText.hidden = true;
+      if (title) title.textContent = `${childTypeLabel()}横评`;
+      target.innerHTML = '<div class="empty">当前角色与层级暂无可见指标</div>';
+      return;
+    }
+    homeRankMetric = metric;
+    if (select) { select.hidden = false; select.innerHTML = rankMetricOptions(); select.value = metric; }
+    if (metricText) metricText.hidden = true;
     if (title) title.textContent = `${childTypeLabel()}横评`;
     const rows = childTotals(filters()).map(row => {
       const value = rankValue(row, metric);
@@ -802,10 +884,23 @@ window.WBHome = (() => {
     target.querySelectorAll('[data-rank-node]').forEach(button => button.addEventListener('click', () => drillNode(button.dataset.rankNode)));
   }
 
+  function renderAdminRankEmpty() {
+    const target = document.getElementById('homeCompanyRank');
+    if (!target) return;
+    const select = document.getElementById('homeRankMetric');
+    if (select) select.hidden = true;
+    const metricText = document.getElementById('homeRankMetricText');
+    if (metricText) { metricText.hidden = false; metricText.textContent = '暂无可见指标'; }
+    const title = document.getElementById('homeRankTitle');
+    if (title) title.textContent = '区域排行（本范围）';
+    target.innerHTML = '<div class="empty">当前角色与层级暂无可见地图指标</div>';
+  }
+
   function renderAdminRanking(rows, metricKey) {
     const target = document.getElementById('homeCompanyRank');
     if (!target || !window.WBMap) return;
     lastAdminRows = (rows || []).filter(row => row.inScope !== false);
+    if (!allowedMapMetrics(filters()).includes(metricKey)) { renderAdminRankEmpty(); return; }
     const meta = WBMap.metrics[metricKey] || WBMap.metrics.sold_vol;
     const metricSelect = document.getElementById('homeRankMetric');
     const metricText = document.getElementById('homeRankMetricText');
@@ -841,6 +936,8 @@ window.WBHome = (() => {
     if (controls) { controls.hidden = view !== 'admin'; controls.style.display = view === 'admin' ? 'flex' : 'none'; }
     document.querySelectorAll('[data-home-view]').forEach(button => button.classList.toggle('active', button.dataset.homeView === view));
     if (view === 'company') {
+      const empty = document.getElementById('homeAdminMapEmpty');
+      if (empty) empty.style.display = 'none';
       renderScopeRanking();
       ensureNodeMap().then(renderNodeMap).catch(() => {});
       return;
@@ -848,6 +945,15 @@ window.WBHome = (() => {
     ensureMap().then(() => {
       if (!window.WBMap) return;
       const adminElement = document.getElementById('C-HOME-01');
+      const empty = document.getElementById('homeAdminMapEmpty');
+      const allowed = allowedMapMetrics(filters());
+      if (!allowed.length) {
+        if (empty) empty.style.display = 'flex';
+        renderAdminRankEmpty();
+        syncMapControls();
+        return;
+      }
+      if (empty) empty.style.display = 'none';
       if (!adminMapCreated || adminMapElement !== adminElement) {
         WBMap.create(adminElement, { id: 'C-HOME-01', onRows: rows => renderAdminRanking(rows, WBMap.getState().metric), onDrill: mapDrill });
         adminMapCreated = true; adminMapElement = adminElement;
@@ -868,6 +974,7 @@ window.WBHome = (() => {
         const A = window.WB_ADMIN; if (!A) return;
         const node = effectiveNode();
         if (!canPlan(node)) { WB.shell?.toast?.('当前身份或层级无权填报计划值'); return; }
+        if (!planVisible(filters(), 'self')) { WB.shell?.toast?.('当前角色不可见计划指标'); return; }
         const key = node.id;
         const label = node.company || node.name;
         const current = A.planOf(key, null);
@@ -915,7 +1022,7 @@ window.WBHome = (() => {
     document.getElementById('homeMetricToggle')?.addEventListener('click', () => {
       const A = window.WB_ADMIN; if (!A) return;
       const body = `<div class="notice v4-tip" role="note">关闭的指标不再显示卡片与排行项；至少保留一项。</div>
-        <div class="metric-switch-list">${Object.entries(metricMeta).filter(([key]) => key !== 'loss_rate_pct' || lossApplicable()).map(([key, meta]) => `<label class="metric-switch"><input type="checkbox" data-metric-switch="${key}" ${A.metricVisible(key) ? 'checked' : ''}> <span>${esc(meta.label)}</span></label>`).join('')}</div>`;
+        <div class="metric-switch-list">${Object.entries(metricMeta).filter(([key]) => metricAllowed(key, filters())).map(([key, meta]) => `<label class="metric-switch"><input type="checkbox" data-metric-switch="${key}" ${A.metricVisible(key) ? 'checked' : ''}> <span>${esc(meta.label)}</span></label>`).join('')}</div>`;
       WB.shell?.openModal?.({title:'指标显示设置（演示）',subtitle:'仅影响本页展示，刷新还原',body,
         footer:`<button type="button" class="btn primary" data-close>完成</button>`});
       document.querySelectorAll('[data-metric-switch]').forEach(input => input.addEventListener('change', () => {
@@ -927,6 +1034,7 @@ window.WBHome = (() => {
     bindPlanEntries();
     document.querySelectorAll('[data-home-view]').forEach(button => button.addEventListener('click', () => switchHomeMapView(button.dataset.homeView)));
     document.getElementById('wbMapMetric')?.addEventListener('change', event => {
+      if (!roleMetricVisible(event.target.value, filters())) { syncMapControls(); return; }
       WBMap?.setState({ metric: event.target.value });
       syncMapControls();
     });
@@ -944,6 +1052,14 @@ window.WBHome = (() => {
       renderScopeRanking();
     });
     document.getElementById('wbHomeExport')?.addEventListener('click', exportGroupKpis);
+    const mapControlsToggle = document.getElementById('homeMapControlsToggle');
+    mapControlsToggle?.addEventListener('click', () => {
+      homeMapControlsOpen = !homeMapControlsOpen;
+      const rows = document.getElementById('homeMapControls');
+      if (rows) rows.hidden = !homeMapControlsOpen;
+      mapControlsToggle.setAttribute('aria-expanded', String(homeMapControlsOpen));
+      mapControlsToggle.textContent = homeMapControlsOpen ? '收起筛选' : '展开筛选';
+    });
     document.querySelectorAll('[data-home-render]').forEach(button => button.classList.toggle('active', button.dataset.homeRender === homeRenderMode));
     document.getElementById('homeMapCanvas')?.classList.toggle('is-3d', homeRenderMode === '3d');
     document.querySelectorAll('[data-home-render]').forEach(button => button.addEventListener('click', () => {
@@ -988,21 +1104,30 @@ window.WBHome = (() => {
     return {
       id: 'C-HOME-02', title: '售水量同期与计划趋势', dimension: 'company', dimensions: [], granularity: true, periodFilter: true,
       getOption: ctx => {
+        const f = ctx?.filters || filters();
+        if (!roleMetricVisible('sold_vol', f)) return E.emptyOption('当前角色不可见该指标');
         const rows = trendRows(ctx);
         if (!rows.some(row => row.count)) return E.emptyOption();
-        return baseCombo(rows, [valueAxis('万m³'), valueAxis('%', true)], [
+        const series = [
           barSeries('本期售水量', rows.map(row => wan(row.sold_vol)), '#317FC2'),
-          barSeries('同期售水量', rows.map(row => wan(row.previous_sold)), '#9BC2DF'),
-          barSeries('计划售水量', rows.map(row => wan(row.plan_vol)), '#B9D9C4'),
-          lineSeries('计划完成率', rows.map(row => row.plan_completion_pct), '#F58B3C', 1)
-        ]);
+          barSeries('同期售水量', rows.map(row => wan(row.previous_sold)), '#9BC2DF')
+        ];
+        if (planVisible(f, 'self')) {
+          series.push(barSeries('计划售水量', rows.map(row => wan(row.plan_vol)), '#B9D9C4'));
+          series.push(lineSeries('计划完成率', rows.map(row => row.plan_completion_pct), '#F58B3C', 1));
+        }
+        return baseCombo(rows, [valueAxis('万m³'), valueAxis('%', true)], series);
       },
-      getRows: ctx => trendRows(ctx).flatMap(row => [
-        [`${row.name} · 本期售水量`, row.sold_vol, 'm³'],
-        [`${row.name} · 同期售水量`, row.previous_sold, 'm³'],
-        [`${row.name} · 计划售水量`, row.plan_vol, 'm³'],
-        [`${row.name} · 计划完成率`, row.plan_completion_pct, '%']
-      ])
+      getRows: ctx => {
+        const f = ctx?.filters || filters();
+        if (!roleMetricVisible('sold_vol', f)) return [];
+        const showPlan = planVisible(f, 'self');
+        return trendRows(ctx).flatMap(row => [
+          [`${row.name} · 本期售水量`, row.sold_vol, 'm³'],
+          [`${row.name} · 同期售水量`, row.previous_sold, 'm³'],
+          ...(showPlan ? [[`${row.name} · 计划售水量`, row.plan_vol, 'm³'], [`${row.name} · 计划完成率`, row.plan_completion_pct, '%']] : [])
+        ]);
+      }
     };
   }
 
@@ -1010,14 +1135,21 @@ window.WBHome = (() => {
     return {
       id: 'C-HOME-03', title: `${childTypeLabel()}售水与计划完成`, dimension: 'children', dimensions: ['children', 'nature', 'industry', 'admin', 'meterType', 'caliber'], periodFilter: true,
       getOption: ctx => {
+        const f = ctx?.filters || filters();
+        if (!roleMetricVisible('sold_vol', f)) return E.emptyOption('当前角色不可见该指标');
         const rows = groupRows(ctx, 'sold_vol');
         if (!rows.some(row => row.count)) return E.emptyOption();
-        return baseCombo(rows, [valueAxis('万m³'), valueAxis('%', true)], [
-          barSeries('售水量', rows.map(row => wan(row.sold_vol)), '#317FC2'),
-          lineSeries('计划完成率', rows.map(row => row.plan_completion_pct ?? null), '#F58B3C', 1)
-        ]);
+        const series = [barSeries('售水量', rows.map(row => wan(row.sold_vol)), '#317FC2')];
+        if (planVisible(f, 'children')) series.push(lineSeries('计划完成率', rows.map(row => row.plan_completion_pct ?? null), '#F58B3C', 1));
+        return baseCombo(rows, [valueAxis('万m³'), valueAxis('%', true)], series);
       },
-      getRows: ctx => seriesRows(groupRows(ctx, 'sold_vol'), [['sold_vol', '售水量', 'm³'], ['plan_completion_pct', '计划完成率', '%']]),
+      getRows: ctx => {
+        const f = ctx?.filters || filters();
+        if (!roleMetricVisible('sold_vol', f)) return [];
+        const specs = [['sold_vol', '售水量', 'm³']];
+        if (planVisible(f, 'children')) specs.push(['plan_completion_pct', '计划完成率', '%']);
+        return seriesRows(groupRows(ctx, 'sold_vol'), specs);
+      },
       onClick: drillFromChart
     };
   }
@@ -1053,12 +1185,14 @@ window.WBHome = (() => {
     return {
       id: 'C-HOME-YEAR', title: `${meta.label}（近5年）`, dimensions: [], periodFilter: false,
       getOption: () => {
+        if (!roleMetricVisible(analysisMetric, filters())) return E.emptyOption('当前角色不可见该指标');
         const rows = yearRows();
         if (!rows.some(row => row.value != null)) return E.emptyOption('近5年无可用数据');
         const isVolume = analysisMetric === 'sold_vol';
         return baseCombo(rows, [valueAxis(isVolume ? '万m³' : meta.unit)], [barSeries(meta.series, rows.map(row => isVolume ? wan(row.value) : row.value), '#317FC2')]);
       },
       getRows: () => {
+        if (!roleMetricVisible(analysisMetric, filters())) return [];
         const isVolume = analysisMetric === 'sold_vol';
         return yearRows().map(row => [row.name, isVolume ? wan(row.value) : row.value, metricMeta[analysisMetric].unit]);
       }
@@ -1072,6 +1206,7 @@ window.WBHome = (() => {
     return `${fmt(value, 2)}%`;
   }
   function compareTable() {
+    if (!roleMetricVisible(analysisMetric, filters())) return '<div class="analysis-compare"><div class="empty">当前角色与层级暂无可见指标</div></div>';
     const f = filters();
     const field = analysisMetric;
     const dimension = drillAnalysisDimension;
@@ -1081,6 +1216,7 @@ window.WBHome = (() => {
     const cur = groupRows({ data: facts(f), filters: f, state: { dimension } }, field);
     const prevYear = new Map(groupRows({ data: facts(prevYearFilters), filters: prevYearFilters, state: { dimension } }, field).map(row => [row.name, row]));
     const prevMonth = new Map(groupRows({ data: facts(prevMonthFilters), filters: prevMonthFilters, state: { dimension } }, field).map(row => [row.name, row]));
+    const showPlan = planVisible(f, dimension === 'children' ? 'children' : 'self');
     const columns = compareMode === 'plan' ? [dimensionName, '本期', '计划', '完成率']
       : compareMode === 'yoy' ? [dimensionName, '本期', '上年同期', '同比']
       : compareMode === 'mom' ? [dimensionName, '本期', '上期', '环比']
@@ -1095,9 +1231,9 @@ window.WBHome = (() => {
       const monthRow = prevMonth.get(row.name) || {};
       const base = [esc(row.name || '—'), metricText(row[field])];
       if (compareMode === 'plan') {
-        const plan = row.plan_vol ?? planVolume(row.node);
+        const plan = showPlan ? (row.plan_vol ?? planVolume(row.node)) : null;
         const completion = plan && row.sold_vol != null ? row.sold_vol / plan * 100 : null;
-        return [...base, plan ? `${fmt(wan(plan), 1)} 万m³` : '未分解', completion == null ? '—' : `${fmt(completion, 1)}%`];
+        return [...base, plan ? `${fmt(wan(plan), 1)} 万m³` : (showPlan ? '未分解' : '—'), completion == null ? '—' : `${fmt(completion, 1)}%`];
       }
       if (compareMode === 'yoy') return [...base, metricText(yearRow[field]), pctDiff(row[field], yearRow[field])];
       if (compareMode === 'mom') return [...base, metricText(monthRow[field]), pctDiff(row[field], monthRow[field])];
@@ -1116,7 +1252,7 @@ window.WBHome = (() => {
     const dimension = ctx?.state?.dimension || drillAnalysisDimension;
     if (dimension === 'children') {
       const child = levelChildren().find(node => node.name === params.name);
-      if (child) { navigate('drill', metricDrillParams(analysisMetric, { orgNodeId: child.id })); return; }
+      if (child) { const params = metricDrillParams(analysisMetric, { orgNodeId: child.id }); if (params) navigate('drill', params); else WB.shell?.toast?.('该层级暂无可见分析指标'); return; }
     }
     const keyMap = { admin: 'admin', nature: 'nature', industry: 'industry', caliber: 'caliberMm', meterType: 'meterType' };
     const stateKey = keyMap[dimension];
@@ -1130,6 +1266,7 @@ window.WBHome = (() => {
     if (!value) return;
     const node = effectiveNode();
     const next = metricDrillParams(analysisMetric, { [stateKey]: value });
+    if (!next) { WB.shell?.toast?.('当前层级暂无可见分析指标'); return; }
     if (node) next.orgNodeId = node.id;
     if (dimension === 'admin') next.functional = '';
     WB.shell?.toast?.(`已按${E.dimensionOptions[dimension] || dimension}筛选：${params.name}`);
@@ -1156,7 +1293,7 @@ window.WBHome = (() => {
     const definition = currentAnalysisDefinition();
     const effectiveSubtitle = currentAnalysisSubtitle();
     const metricButtons = Object.entries(metricMeta)
-      .filter(([key]) => key !== 'loss_rate_pct' || lossApplicable())
+      .filter(([key]) => metricAllowed(key, filters()))
       .map(([key, item]) => `<button type="button" data-home-metric="${key}" class="${key === analysisMetric ? 'active' : ''}" aria-pressed="${key === analysisMetric}">${esc(item.label)}</button>`).join('');
     return `<section class="card home-analysis" id="homeAnalysis">
       <div class="card-head"><span class="card-title-bar"></span><div><h2 class="card-title">指标分析</h2><div class="card-subtitle" id="homeAnalysisSub">${esc(effectiveSubtitle || '')}</div></div>
@@ -1197,7 +1334,7 @@ window.WBHome = (() => {
   }
   function switchAnalysis(metric) {
     if (!metricMeta[metric]) return;
-    if (metric === 'loss_rate_pct' && !lossApplicable()) { WB.shell?.toast?.('当前层级不展示产销差率'); return; }
+    if (!metricAllowed(metric, filters())) { WB.shell?.toast?.(metric === 'loss_rate_pct' && !lossApplicable() ? '当前层级不展示产销差率' : '当前角色不可见该指标'); return; }
     const previous = metricMeta[analysisMetric].chart;
     const entry = E.charts?.get ? E.charts.get(previous) : null;
     if (entry) { try { entry.chart.dispose(); } catch (error) {} E.charts.delete(previous); }
@@ -1231,8 +1368,9 @@ window.WBHome = (() => {
       return;
     }
     const requested = initialMetric || (metricMeta[WB.state.metric] ? WB.state.metric : null);
-    if (requested && (requested !== 'loss_rate_pct' || lossApplicable())) analysisMetric = requested;
-    if (analysisMetric === 'loss_rate_pct' && !lossApplicable()) analysisMetric = 'sold_vol';
+    const allowed = allowedMetrics(filters());
+    if (requested && allowed.includes(requested)) analysisMetric = requested;
+    else if (!allowed.includes(analysisMetric)) analysisMetric = allowed[0] || 'sold_vol';
     if (!WB.state.period || WB.state.period === '自定义') WB.state.period = analysisViewMeta[analysisView].period;
     disposeExcept(['C-HOME-01', 'C-HOME-02', 'C-HOME-03', metricMeta[analysisMetric].chart, 'C-HOME-YEAR']);
     const level = levelLabel();
@@ -1253,10 +1391,12 @@ window.WBHome = (() => {
 
   function syncMapControls() {
     if (!window.WBMap) return;
+    const allowed = allowedMapMetrics(filters());
     const state = WBMap.getState();
+    if (allowed.length && !allowed.includes(state.metric)) WBMap.setState({ metric: allowed[0] });
     const select = document.getElementById('wbMapMetric');
-    if (select) select.value = state.metric;
-    document.querySelectorAll('[data-map-view]').forEach(button => button.classList.toggle('active', button.dataset.mapView === state.view));
+    if (select) { select.value = WBMap.getState().metric; select.disabled = !allowed.length; }
+    document.querySelectorAll('[data-map-view]').forEach(button => button.classList.toggle('active', button.dataset.mapView === WBMap.getState().view));
   }
 
   // 导出快照：meta 在表格/图表生成时登记，点击导出只比对当时的 scopeVersion，范围变化即拒绝。
@@ -1287,13 +1427,16 @@ window.WBHome = (() => {
     if (!sourceRows.length) { WB.shell?.toast?.('当前范围暂无可用数据，未导出（缺数不按0）'); return; }
     exportBindings.set('kpi', snapshotMeta('home-kpi', sourceRows));
     const t = aggregate(f);
-    const rows = [
-      ['售水量', t.sold_vol, 'm³', `计划完成率 ${planApplicable() && planCompletion(t) != null ? fmt(planCompletion(t), 2) + '%' : '未分解到本级'}`],
-      ['注册用户数', t.registered_count, '户', '所选期间期末存量（非授权户数）'],
-      ['产销差率', lossApplicable() ? t.loss_rate_pct : null, '%', lossApplicable() ? '同计量边界供售水量计算' : '所及以下不适用'],
-      ['售水均价', t.avg_price_yuan, '元/m³', '售水收入/售水量'],
-      ['收费率', t.charge_rate_pct, '%', '实收水费/应收水费']
-    ];
+    const permitted = allowedMetrics(f);
+    if (!permitted.length) { WB.shell?.toast?.('当前角色与层级暂无可见指标，未导出'); return; }
+    const rowByKey = {
+      sold_vol: ['售水量', t.sold_vol, 'm³', `计划完成率 ${planVisible(f, 'self') && planApplicable() && planCompletion(t) != null ? fmt(planCompletion(t), 2) + '%' : (planVisible(f, 'self') ? '未分解到本级' : '—')}`],
+      registered_count: ['注册用户数', t.registered_count, '户', '所选期间期末存量（非授权户数）'],
+      loss_rate_pct: ['产销差率', t.loss_rate_pct, '%', '同计量边界供售水量计算'],
+      avg_price_yuan: ['售水均价', t.avg_price_yuan, '元/m³', '售水收入/售水量'],
+      charge_rate_pct: ['收费率', t.charge_rate_pct, '%', '实收水费/应收水费']
+    };
+    const rows = permitted.map(key => rowByKey[key]);
     const dataRows = rows.map(row => [row[0], t.count ? row[1] : null, ...row.slice(2), E.filterLabel(f)]);
     guardedExport('kpi', 'home-kpi', `${levelLabel()}核心指标_${f.month || '当前'}.csv`, ['指标', '数值', '单位', '口径/补充', 'Filter摘要'], dataRows);
   }
@@ -1338,7 +1481,7 @@ window.WBHome = (() => {
       {
         id: 'C-KPI-01', title: '产销差率分析', dimension: 'children', dimensions: ['children'],
         getOption: ctx => {
-          if (!lossApplicable()) return E.emptyOption('当前层级不展示产销差率');
+          if (!lossApplicable() || !roleMetricVisible('loss_rate_pct', filters())) return E.emptyOption(!lossApplicable() ? '当前层级不展示产销差率' : '当前角色不可见该指标');
           const rows = comparisonRows(ctx, 'loss_rate_pct');
           if (!rows.length || !rows.some(row => row.loss_rate_pct != null)) return E.emptyOption();
           const bar = barSeries('本期产销差率', rows.map(row => row.loss_rate_pct), '#317FC2');
@@ -1346,25 +1489,37 @@ window.WBHome = (() => {
           bar.markLine = { silent: true, symbol: 'none', lineStyle: { color: '#9AA9B7', type: 'dashed' }, label: { formatter: '零差异', fontSize: 9 }, data: [{ yAxis: 0 }] };
           return baseCombo(rows, [valueAxis('%')], [bar, barSeries('上年同期产销差率', rows.map(row => row.previous_value), '#9BC2DF')]);
         },
-        getRows: ctx => lossApplicable() ? seriesRows(comparisonRows(ctx, 'loss_rate_pct'), [['loss_rate_pct', '本期产销差率', '%'], ['previous_value', '上年同期产销差率', '%']]) : [], onClick: drillFromChart
+        getRows: ctx => lossApplicable() && roleMetricVisible('loss_rate_pct', filters()) ? seriesRows(comparisonRows(ctx, 'loss_rate_pct'), [['loss_rate_pct', '本期产销差率', '%'], ['previous_value', '上年同期产销差率', '%']]) : [], onClick: drillFromChart
       },
       {
         id: 'C-KPI-02', title: '售水量与计划完成', dimension: 'children', dimensions: volumeDimensions,
         getOption: ctx => {
+          const f = ctx?.filters || filters();
+          if (!roleMetricVisible('sold_vol', f)) return E.emptyOption('当前角色不可见该指标');
           const rows = groupRows(ctx, 'sold_vol');
           if (!rows.some(row => row.count)) return E.emptyOption();
-          return baseCombo(rows, [valueAxis('万m³'), valueAxis('%', true)], [
+          const series = [
             barSeries('本期售水量', rows.map(row => wan(row.sold_vol)), '#317FC2'),
-            barSeries('同期售水量', rows.map(row => wan(row.previous_sold)), '#9BC2DF'),
-            barSeries('计划售水量', rows.map(row => wan(row.plan_vol)), '#B9D9C4'),
-            lineSeries('计划完成率', rows.map(row => row.plan_completion_pct ?? null), '#F58B3C', 1)
-          ]);
+            barSeries('同期售水量', rows.map(row => wan(row.previous_sold)), '#9BC2DF')
+          ];
+          if (planVisible(f, 'children')) {
+            series.push(barSeries('计划售水量', rows.map(row => wan(row.plan_vol)), '#B9D9C4'));
+            series.push(lineSeries('计划完成率', rows.map(row => row.plan_completion_pct ?? null), '#F58B3C', 1));
+          }
+          return baseCombo(rows, [valueAxis('万m³'), valueAxis('%', true)], series);
         },
-        getRows: ctx => seriesRows(groupRows(ctx, 'sold_vol'), [['sold_vol', '本期售水量', 'm³'], ['previous_sold', '同期售水量', 'm³'], ['plan_vol', '计划售水量', 'm³'], ['plan_completion_pct', '计划完成率', '%']]), onClick: drillFromChart
+        getRows: ctx => {
+          const f = ctx?.filters || filters();
+          if (!roleMetricVisible('sold_vol', f)) return [];
+          const specs = [['sold_vol', '本期售水量', 'm³'], ['previous_sold', '同期售水量', 'm³']];
+          if (planVisible(f, 'children')) specs.push(['plan_vol', '计划售水量', 'm³'], ['plan_completion_pct', '计划完成率', '%']);
+          return seriesRows(groupRows(ctx, 'sold_vol'), specs);
+        }, onClick: drillFromChart
       },
       {
         id: 'C-KPI-03', title: '收费率与应收实收', dimension: 'children', dimensions: ['children', 'nature', 'admin'],
         getOption: ctx => {
+          if (!roleMetricVisible('charge_rate_pct', ctx?.filters || filters())) return E.emptyOption('当前角色不可见该指标');
           const rows = comparisonRows(ctx, 'charge_rate_pct');
           if (!rows.some(row => row.count)) return E.emptyOption();
           return baseCombo(rows, [valueAxis('万元'), valueAxis('%', true)], [
@@ -1374,24 +1529,34 @@ window.WBHome = (() => {
             lineSeries('上年同期收费率', rows.map(row => row.previous_value), '#41A75E', 1)
           ]);
         },
-        getRows: ctx => seriesRows(comparisonRows(ctx, 'charge_rate_pct'), [['receivable_principal', '应收水费', '元'], ['received_principal', '实收水费', '元'], ['charge_rate_pct', '本期收费率', '%'], ['previous_value', '上年同期收费率', '%']]), onClick: drillFromChart
+        getRows: ctx => roleMetricVisible('charge_rate_pct', ctx?.filters || filters()) ? seriesRows(comparisonRows(ctx, 'charge_rate_pct'), [['receivable_principal', '应收水费', '元'], ['received_principal', '实收水费', '元'], ['charge_rate_pct', '本期收费率', '%'], ['previous_value', '上年同期收费率', '%']]) : [], onClick: drillFromChart
       },
       {
         id: 'C-KPI-04', title: '售水均价与水量结构', dimension: 'nature', dimensions: ['children', 'nature', 'industry'],
         getOption: ctx => {
+          const f = ctx?.filters || filters();
+          if (!roleMetricVisible('avg_price_yuan', f)) return E.emptyOption('当前角色不可见该指标');
           const rows = comparisonRows(ctx, 'avg_price_yuan');
           if (!rows.some(row => row.count)) return E.emptyOption();
-          return baseCombo(rows, [valueAxis('元/m³'), valueAxis('万m³', true)], [
+          const series = [
             barSeries('本期售水均价', rows.map(row => row.avg_price_yuan), '#735DA8'),
-            barSeries('上年同期均价', rows.map(row => row.previous_value), '#B3A1CE'),
-            lineSeries('售水量', rows.map(row => wan(row.sold_vol)), '#317FC2', 1)
-          ]);
+            barSeries('上年同期均价', rows.map(row => row.previous_value), '#B3A1CE')
+          ];
+          if (roleMetricVisible('sold_vol', f)) series.push(lineSeries('售水量', rows.map(row => wan(row.sold_vol)), '#317FC2', 1));
+          return baseCombo(rows, [valueAxis('元/m³'), valueAxis('万m³', true)], series);
         },
-        getRows: ctx => seriesRows(comparisonRows(ctx, 'avg_price_yuan'), [['avg_price_yuan', '本期售水均价', '元/m³'], ['previous_value', '上年同期均价', '元/m³'], ['sold_vol', '售水量', 'm³']]), onClick: drillFromChart
+        getRows: ctx => {
+          const f = ctx?.filters || filters();
+          if (!roleMetricVisible('avg_price_yuan', f)) return [];
+          const specs = [['avg_price_yuan', '本期售水均价', '元/m³'], ['previous_value', '上年同期均价', '元/m³']];
+          if (roleMetricVisible('sold_vol', f)) specs.push(['sold_vol', '售水量', 'm³']);
+          return seriesRows(comparisonRows(ctx, 'avg_price_yuan'), specs);
+        }, onClick: drillFromChart
       },
       {
         id: 'C-KPI-05', title: '注册用户数与本期新增', dimension: 'children', dimensions: volumeDimensions,
         getOption: ctx => {
+          if (!roleMetricVisible('registered_count', ctx?.filters || filters())) return E.emptyOption('当前角色不可见该指标');
           const rows = comparisonRows(ctx, 'registered_count');
           if (!rows.some(row => row.count)) return E.emptyOption();
           return baseCombo(rows, [valueAxis('户')], [
@@ -1400,7 +1565,7 @@ window.WBHome = (() => {
             barSeries('本期新增户数', rows.map(row => row.new_count), '#41A75E')
           ]);
         },
-        getRows: ctx => seriesRows(comparisonRows(ctx, 'registered_count'), [['registered_count', '期末注册户数', '户'], ['previous_value', '上年同期末户数', '户'], ['new_count', '本期新增户数', '户']]), onClick: drillFromChart
+        getRows: ctx => roleMetricVisible('registered_count', ctx?.filters || filters()) ? seriesRows(comparisonRows(ctx, 'registered_count'), [['registered_count', '期末注册户数', '户'], ['previous_value', '上年同期末户数', '户'], ['new_count', '本期新增户数', '户']]) : [], onClick: drillFromChart
       }
     ];
   }

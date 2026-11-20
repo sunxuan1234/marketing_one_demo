@@ -12,20 +12,21 @@
 
   let modules = [
     { key: 'home', label: '首页', icon: 'dashboard', group: '经营总览', desc: '集团五指标、行政地图与经营态势' },
-    { key: 'drill', label: '指标分析下钻', icon: 'kpi', group: '经营总览', desc: '售水量、注册用户、产销差率、单价、收费率等九组指标下钻' },
+    { key: 'drill', label: '营销指标分析', icon: 'kpi', group: '经营总览', desc: '售水量、注册用户、产销差率、单价、收费率、水表信息、抄表信息七组核心指标下钻与双框对比' },
     { key: 'dma', label: '分区计量', icon: 'flow', group: '业务监管', desc: 'DMA拓扑、夜间流量与压力监测' },
     { key: 'forecast', label: '售水量预测（下钻到线路）', icon: 'forecast', group: '业务监管', desc: '指标历史与预测结果查询' },
-    { key: 'work', label: '工单预警', icon: 'work', group: '平台管理', desc: '源工单状态与办理记录查询' },
+    { key: 'alert', label: '预警', icon: 'bell', group: '业务监管', desc: '异常状态水表、抄表/表务/违规立户/流程异常与预警规则' },
+    { key: 'work', label: '工单管理', icon: 'work', group: '平台管理', desc: '源工单状态与办理记录查询' },
     { key: 'data', label: '数据集成与治理', icon: 'database', group: '平台管理', desc: '同步批次与基础信息异常' },
     { key: 'report', label: '报表中心', icon: 'report', group: '平台管理', desc: '标准报表、平台配置与角色权限' },
     { key: 'auth', label: '用户管理', icon: 'role', group: '平台管理', desc: '账号、角色与授权范围管理' },
     { key: 'set', label: '系统设置', icon: 'settings', group: '平台管理', desc: '字典、口径与平台参数配置' }
   ];
   const domainModules = {
-    HOME: 'home', KPI: 'drill', USER: 'drill', METER: 'drill', ALERT: 'drill', PROJECT: 'drill',
+    HOME: 'home', KPI: 'drill', USER: 'drill', METER: 'drill', ALERT: 'alert', PROJECT: 'drill',
     AR: 'drill', DMA: 'dma', FORECAST: 'forecast', WORK: 'work', DATA: 'data', REPORT: 'report', AUTH: 'auth', SET: 'set'
   };
-  const domainDrillGroups = { KPI: 'sold', USER: 'reg', METER: 'meter', ALERT: 'alert', PROJECT: 'project', AR: 'ar' };
+  const domainDrillGroups = { KPI: 'sold', USER: 'reg', METER: 'meter', PROJECT: 'project', AR: 'ar' };
 
   let initialized = false;
   let navigationHandler = null;
@@ -66,24 +67,101 @@
     closePopovers();
     closeLayers();
     if (typeof navigationHandler === 'function') {
+      /* 应用 render（含拒绝态）统一调用 setActiveNav，避免用旧状态抢先刷新高亮。 */
       navigationHandler(route.key, params || {});
-      setActiveNav(route.key);
     } else if (location.hash === hash) setActiveNav(route.key);
     else location.hash = hash;
     return hash;
   }
 
-  function setActiveNav(key) {
+  /* V7 营销指标分析侧导航：七个核心指标组子链接（真实 hash 链接，原生 Tab/Enter/新标签页/复制链接）。 */
+  const DRILL_NAV_IDS = ['sold', 'charge', 'loss', 'reg', 'price', 'meter', 'reading'];
+  const DRILL_SUBNAV_KEY = 'wb7_drill_subnav';
+  let lastNavModule = '';
+
+  function drillGroups() {
+    const registry = global.WBAnalysisAccess.visibleGroups();
+    return DRILL_NAV_IDS.map(id => registry.find(g => g.id === id)).filter(Boolean);
+  }
+  function drillState() {
+    const ui = global.WBAnalysisUI;
+    if (ui && typeof ui.readState === 'function') { try { return ui.readState(); } catch (_) {} }
+    const ana = global.WBAnalysis;
+    if (ana && typeof ana.readState === 'function') { try { return ana.readState(); } catch (_) {} }
+    return null;
+  }
+  function drillHref(group, preserve) {
+    const ui = global.WBAnalysisUI;
+    if (ui && typeof ui.groupHref === 'function') {
+      try { return ui.groupHref(group, preserve ? { preserve: true } : {}); } catch (_) {}
+    }
+    return '#/drill?group=' + encodeURIComponent(group);
+  }
+  function setDrillDisclosure(open, persist) {
+    const button = $('[data-drill-disclosure]'), sub = $('#drillSubnav');
+    if (!button || !sub) return;
+    button.setAttribute('aria-expanded', open ? 'true' : 'false');
+    button.setAttribute('aria-label', open ? '收起指标子导航' : '展开指标子导航');
+    sub.hidden = !open;
+    if (persist) { try { localStorage.setItem(DRILL_SUBNAV_KEY, open ? '1' : '0'); } catch (_) {} }
+  }
+  function applyDrillSubnavPref() {
+    let open = true;
+    try { open = localStorage.getItem(DRILL_SUBNAV_KEY) !== '0'; } catch (_) {}
+    setDrillDisclosure(open, false);
+  }
+  function updateDrillHrefs(st) {
+    const parent = $('.nav-parent[data-module="drill"]');
+    const children = $$('.nav-sub-item');
+    children.forEach(link => { link.href = drillHref(link.dataset.group, false); });
+    if (parent) parent.href = st && st.f1 ? drillHref(st.f1.group, true) : (children[0] ? children[0].href : '#/drill');
+  }
+  function drillNavHtml(item) {
+    return '<div class="nav-parent-row">' +
+      '<a class="nav-item nav-parent" href="#/drill" data-module="drill" title="' + esc(item.label) + '">' + icon(item.icon) + '<span class="nav-label">' + esc(item.label) + '</span></a>' +
+      '<button type="button" class="nav-disclosure" data-drill-disclosure aria-expanded="true" aria-controls="drillSubnav" aria-label="收起指标子导航" title="展开或收起指标子导航">' + icon('chevronDown') + '</button>' +
+      '</div>' +
+      '<nav class="nav-subnav" id="drillSubnav" aria-label="营销指标分析子导航"></nav>';
+  }
+  function updateDrillChildren() {
+    const sub = $('#drillSubnav');
+    if (!sub) return;
+    const groups = drillGroups();
+    const ids = groups.map(g => g.id).join(',');
+    if (sub.dataset.groups === ids) return;
+    sub.dataset.groups = ids;
+    sub.innerHTML = groups.map(g => '<a class="nav-sub-item" href="#/drill?group=' + encodeURIComponent(g.id) + '" data-drill-child data-group="' + esc(g.id) + '">' + esc(g.name) + '</a>').join('');
+    $('[data-drill-disclosure]').hidden = !groups.length;
+  }
+
+  function setActiveNav(key, options) {
     const route = moduleFor(key);
+    const denied = !!(options && options.denied);
+    updateDrillChildren();
+    /* 应用守卫后的状态是唯一权威：拒绝态不读旧下钻状态，不保留过期子项高亮。 */
+    const st = route.key === 'drill' && !denied ? drillState() : null;
+    const currentGroup = st?.f1 && !st.f1.denied ? st.f1.group : '';
+    let childCurrent = false;
+    $$('.nav-sub-item').forEach(link => {
+      const active = !!currentGroup && link.dataset.group === currentGroup;
+      link.classList.toggle('active', active);
+      if (active) { link.setAttribute('aria-current', 'page'); childCurrent = true; }
+      else link.removeAttribute('aria-current');
+    });
     $$('.nav-item').forEach(item => {
       const active = item.dataset.module === route.key;
       item.classList.toggle('active', active);
-      if (active) item.setAttribute('aria-current', 'page');
+      /* 有当前子项时父链接仅保持 active 样式，aria-current 唯一落在子项上。 */
+      if (active && !(route.key === 'drill' && childCurrent)) item.setAttribute('aria-current', 'page');
       else item.removeAttribute('aria-current');
     });
+    /* 首次进入下钻（含深链）展开子导航；停留在下钻期间保留用户的收起选择。 */
+    if (route.key === 'drill' && lastNavModule !== 'drill') setDrillDisclosure(true, true);
+    lastNavModule = route.key;
+    updateDrillHrefs(st);
     const context = $('#currentModuleContext');
     if (context) context.textContent = route.label;
-    document.title = route.label + '｜营销一体化V6';
+    document.title = route.label + '｜营销一体化V7';
   }
 
   function periodWindow(state) {
@@ -142,7 +220,7 @@
         '<span class="prototype-badge" title="交互原型｜合成演示身份｜源系统只读隔离"><span class="status-dot"></span>演示环境</span>' +
         '<div class="topbar-actions">' +
           '<button type="button" class="top-action top-search" id="globalSearchBtn" aria-label="全局搜索，快捷键斜杠" aria-expanded="false" aria-controls="searchPanel" title="搜索功能、报表或业务模块（/）">' + icon('search') + '<span>搜索功能、报表或业务模块</span><kbd>/</kbd></button>' +
-          '<button type="button" class="top-action" id="alertBtn" aria-label="进入数据预警异常' + (alertCount == null ? '' : '，' + alertCount + '项未处理预警') + '" title="数据预警异常">' + icon('bell') + (alertCount == null ? '<span class="alert-dot is-pending" aria-hidden="true">—</span>' : '<span class="alert-dot' + (alertCount ? '' : ' is-zero') + '" aria-hidden="true">' + alertCount + '</span>') + '</button>' +
+          '<button type="button" class="top-action" id="alertBtn" aria-label="进入预警' + (alertCount == null ? '' : '，' + alertCount + '项未处理预警') + '" title="预警">' + icon('bell') + (alertCount == null ? '<span class="alert-dot is-pending" aria-hidden="true">—</span>' : '<span class="alert-dot' + (alertCount ? '' : ' is-zero') + '" aria-hidden="true">' + alertCount + '</span>') + '</button>' +
           '<button type="button" class="top-action" id="fullscreenBtn" aria-label="切换全屏显示" title="全屏显示">' + icon('fullscreen') + '</button>' +
           '<button type="button" class="top-action user-action" id="userBtn" aria-label="账号与演示身份" aria-expanded="false" aria-controls="accountPanel" title="账号与演示身份"><span class="avatar" id="topbarAvatar">' + esc(displayInitial(current)) + '</span><span class="user-copy"><span class="user-name" id="topbarUserName">' + esc(displayName(current)) + '</span><span class="user-role" id="topbarUserRole">' + esc(roleLabel(current.roleId) + (current.rangeStatus === 'unbound' ? ' · 未绑定' : ' · ' + scopeSummaryText(current))) + '</span></span>' + icon('chevronDown') + '</button>' +
         '</div>' +
@@ -150,7 +228,7 @@
     '</header>';
 
     $('#globalSearchBtn').addEventListener('click', () => toggleSearch());
-    $('#alertBtn').addEventListener('click', () => navigate('drill', { group: 'alert' }));
+    $('#alertBtn').addEventListener('click', () => navigate('alert', alertNavParams()));
     $('#userBtn').addEventListener('click', () => toggleAccount());
     $('#fullscreenBtn').addEventListener('click', toggleFullscreen);
     refreshIdentityDisplay();
@@ -162,16 +240,30 @@
     const groups = [...new Set(modules.filter(item => !item.hidden).map(item => item.group))];
     target.innerHTML = '<aside class="sidebar" aria-label="一级业务导航"><div class="sidebar-scroll">' + groups.map(group =>
       '<div class="nav-section"><div class="nav-section-title">' + esc(group) + '</div>' + modules.filter(item => !item.hidden && item.group === group).map(item =>
+        item.key === 'drill' ? drillNavHtml(item) :
         '<a class="nav-item" href="#/' + item.key + '" data-nav="' + item.key + '" data-module="' + item.key + '" title="' + esc(item.label) + (item.count ? '，' + item.count + '项功能' : '') + '">' + icon(item.icon) + '<span class="nav-label">' + esc(item.label) + '</span>' + (item.count ? '<span class="nav-count" aria-hidden="true">' + esc(item.count) + '</span>' : '') + '</a>'
       ).join('') + '</div>'
     ).join('') + '<div class="sidebar-boundary" title="合成演示数据，源业务系统只读">' + icon('shield') + '<span>演示数据 · 源系统只读</span></div></div>' +
       '<div class="sidebar-footer"><button type="button" class="collapse-btn" id="collapseBtn" aria-label="收起或展开导航" title="收起或展开导航">' + icon('collapse') + '<span class="collapse-label">收起导航</span></button></div></aside>';
     $('#collapseBtn').addEventListener('click', toggleSidebar);
+    const disclosure = $('[data-drill-disclosure]');
+    if (disclosure) disclosure.addEventListener('click', () => setDrillDisclosure(disclosure.getAttribute('aria-expanded') !== 'true', true));
+    /* 显式选择指标（含同组同 hash 场景）：普通点击经应用导航触发重渲染；修饰键/中键保持原生新标签页语义。 */
+    target.addEventListener('click', onDrillNavClick);
+  }
+  function onDrillNavClick(event) {
+    const link = event.target.closest('.nav-sub-item, .nav-parent');
+    if (!link) return;
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    const query = String(link.getAttribute('href') || '').split('?')[1] || '';
+    emit('wb:drill-select', { group: link.dataset.group || '' });
+    navigate('drill', Object.fromEntries(new URLSearchParams(query)));
   }
 
   function toggleSidebar() {
     const collapsed = document.body.classList.toggle('nav-collapsed');
-    try { localStorage.setItem('wb_nav_collapsed', collapsed ? '1' : '0'); } catch (_) {}
+    try { localStorage.setItem('wb7_nav_collapsed', collapsed ? '1' : '0'); } catch (_) {}
     const button = $('#collapseBtn');
     if (button) button.setAttribute('aria-label', collapsed ? '展开导航' : '收起导航');
     setTimeout(() => {
@@ -214,6 +306,7 @@
   }
 
   function currentFilters() { return Object.assign({}, WB.state); }
+  function alertNavParams() { const ui = global.WBAnalysisUI; return ui && typeof ui.globalParams === 'function' ? ui.globalParams() : {}; }
 
   const access = () => global.WBAccess || null;
 
@@ -277,7 +370,7 @@
     dot.setAttribute('aria-hidden', 'true');
     dot.textContent = alertCount == null ? '—' : String(alertCount);
     button.appendChild(dot);
-    button.setAttribute('aria-label', '进入数据预警异常' + (alertCount == null ? '，当前身份未加载预警' : '，' + alertCount + '项未处理预警'));
+    button.setAttribute('aria-label', '进入预警' + (alertCount == null ? '，当前身份未加载预警' : '，' + alertCount + '项未处理预警'));
   }
 
   function refreshIdentityDisplay() {
@@ -395,11 +488,13 @@
     const moduleItems = modules.filter(item => !query || (item.label + item.desc + item.key).toLowerCase().includes(query)).map(item => ({ module: item.key, title: item.label, desc: item.desc, icon: item.icon, group: '业务模块' }));
     if (!query) return moduleItems;
     const catalog = global.WB_CATALOG || {};
-    const functions = (catalog.functions || []).filter(item => ((item.id || '') + (item.name || '') + (item.group || '') + (item.purpose || '') + (item.domain || '')).toLowerCase().includes(query)).slice(0, 14).map(item => ({
+    const policy = global.WBAnalysisAccess;
+    const visible = new Set(policy.visibleGroups().map(group => group.id));
+    const functions = (catalog.functions || []).filter(item => (!domainDrillGroups[item.domain] || visible.has(domainDrillGroups[item.domain])) && ((item.id || '') + (item.name || '') + (item.group || '') + (item.purpose || '') + (item.domain || '')).toLowerCase().includes(query)).slice(0, 14).map(item => ({
       module: domainModules[item.domain] || 'home', drillGroup: domainDrillGroups[item.domain], functionId: item.id, title: item.name || item.id,
       desc: item.id + ' · ' + (item.group || item.domain || '功能目录'), icon: 'file', group: '功能目录'
     }));
-    const reports = (catalog.reports || []).filter(item => ((item.id || '') + (item.name || '') + (item.category || '')).toLowerCase().includes(query)).slice(0, 6).map(item => ({
+    const reports = (catalog.reports || []).filter(item => policy.reportVisible(item.id) && ((item.id || '') + (item.name || '') + (item.category || '')).toLowerCase().includes(query)).slice(0, 6).map(item => ({
       module: 'report', reportId: item.id, title: item.name, desc: (item.id || '报表') + ' · ' + (item.category || item.cycle || '报表中心'), icon: 'report', group: '报表目录'
     }));
     return moduleItems.concat(functions, reports).slice(0, 24);
@@ -884,7 +979,7 @@
   function bindGlobalEvents() {
     document.addEventListener('click', event => {
       const nav = event.target.closest('[data-nav]');
-      if (nav) { event.preventDefault(); navigate(nav.dataset.nav); return; }
+      if (nav) { event.preventDefault(); navigate(nav.dataset.nav, nav.dataset.nav === 'alert' ? alertNavParams() : undefined); return; }
       if (!event.target.closest('#searchPanel, #globalSearchBtn')) closeSearch();
       if (!event.target.closest('#accountPanel, #userBtn')) closeAccount();
     });
@@ -902,7 +997,7 @@
       }
       trapFocus(event);
     });
-    global.addEventListener('hashchange', () => { closePopovers(); setActiveNav(routeFromHash().module); });
+    global.addEventListener('hashchange', () => { closePopovers(); if (typeof navigationHandler !== 'function') setActiveNav(routeFromHash().module); });
     global.addEventListener('resize', () => {
       if ($('#searchPanel') && !$('#searchPanel').hidden) positionPopover($('#searchPanel'), $('#globalSearchBtn'));
       if ($('#accountPanel') && !$('#accountPanel').hidden) positionPopover($('#accountPanel'), $('#userBtn'));
@@ -939,15 +1034,16 @@
       if (WB.shell) WB.shell.modules = modules;
     }
     if (initialized) {
-      if (options.modules) { renderTopbar(); renderSidebar(); }
+      if (options.modules) { renderTopbar(); renderSidebar(); applyDrillSubnavPref(); }
       setActiveNav(options.activeModule || routeFromHash().module);
       refreshIdentityDisplay();
       return WB.shell;
     }
     initialized = true;
-    try { if (localStorage.getItem('wb_nav_collapsed') === '1') document.body.classList.add('nav-collapsed'); } catch (_) {}
+    try { if (localStorage.getItem('wb7_nav_collapsed') === '1') document.body.classList.add('nav-collapsed'); } catch (_) {}
     renderTopbar();
     renderSidebar();
+    applyDrillSubnavPref();
     bindGlobalEvents();
     if (!location.hash) history.replaceState(null, '', '#/home');
     setActiveNav(options.activeModule || routeFromHash().module);

@@ -424,22 +424,28 @@ const swapRows=(rows,n=swapN())=>rows.map(x=>{
   return refuse('无法查看该异常证据','该异常不在当前身份的数据范围内，或编号不存在');
  };
  B.renderAlert=function(){
-  let tab='meterState',type='',severity='';
-  const tabDefs=[['meterState','① 异常状态水表','表务异常 + 立户相关异常'],['dataAnomaly','② 数据异常','已按会议要求移入「数据集成与治理」'],['readAnomaly','③ 抄表异常','抄表状态、拍照、定位、指数差异'],['meterFault','④ 表务异常','设备与档案类异常'],['illegal','⑤ 违规立户','无表立户、表档未同步、户表号不匹配'],['flow','⑥ 流程异常','工单超时与流程节点滞留'],['rules','⑦ 异常规则管理','预设规则清单与自主增减（演示）']];
+  let tab='all',type='',severity='',remotePage=1,remotePageSize=20;
+  const tabDefs=[['all','全部异常','授权范围内全部源异常（含基础信息）'],['meterState','① 异常状态水表','表务异常 + 立户相关异常'],['dataAnomaly','② 数据异常','跨系统指数/档案不一致（关联异常）'],['readAnomaly','③ 抄表异常','抄表状态、拍照、定位、指数差异'],['meterFault','④ 表务异常','设备与档案类异常'],['illegal','⑤ 违规立户','无表立户、表档未同步、户表号不匹配'],['flow','⑥ 流程异常','工单超时与流程节点滞留'],['basicInfo','⑦ 基础信息异常','户名、地址、证件、联系方式等基础信息问题'],['remote','远传告警','原型模拟远传指数/水量/通信告警'],['rules','⑧ 异常规则管理','预设规则清单与自主增减（演示）']];
   const match=(a,key)=>{
    if(key==='meterState')return a.category==='表务异常'||/立户/.test(a.type);
-   if(key==='dataAnomaly')return false;
+   if(key==='dataAnomaly')return a.category==='关联异常';
    if(key==='readAnomaly')return a.category==='抄表异常';
    if(key==='meterFault')return a.category==='表务异常';
    if(key==='illegal')return /无表立户|表档未同步|户表号不匹配/.test(a.type);
    if(key==='flow')return a.category==='流程异常';
-   if(key==='rules')return false;
+   if(key==='basicInfo')return a.category==='基础信息';
+   if(key==='remote'||key==='rules')return false;
    return true;
   };
   const rules=(D.alertRules||[]).map(rule=>({...rule}));
-  const disabledTypes=()=>new Set(rules.filter(rule=>!rule.enabled).map(rule=>rule.type));
-  const base=()=>scoped('alerts',WB.state).filter(a=>a.category!=='基础信息'&&!disabledTypes().has(a.type));
-  const alerts=(f=WB.state)=>base().filter(a=>match(a,tab)).filter(a=>(!type||a.type===type)&&(!severity||a.severity===severity));
+  const base=(f=WB.state)=>scoped('alerts',f).filter(a=>match(a,tab));
+  const alerts=(f=WB.state)=>base(f).filter(a=>(!type||a.type===type)&&(!severity||a.severity===severity));
+  // 远传告警：原型行经 proto() 的 E.ownsRow 授权，维度沿用 matches；
+  // 财务自然月按发生时间 openedAt 归期，业务账期按 period 归期（原型行无 billingMonth/date，不能走 inPeriod）。
+  const remoteInPeriod=(e,f)=>{const p=f.caliber==='财务自然月'?String(e.openedAt||'').slice(0,7):String(e.period||'');return !!p&&periodsOf(f).has(p);};
+  const remoteBase=(f=WB.state)=>protoInjected('remoteAlerts')?proto('remoteAlerts').filter(e=>matches(e,f)&&remoteInPeriod(e,f)):[];
+  const remoteHeaders=['告警编号','用户','水表编号','告警类型','业务账期','发生时间','监测值','阈值','状态','数据来源'];
+  const remoteRows=(rows,users)=>rows.map(e=>[e.id,users.get(String(e.userId))?.name??e.userId,e.meterId,protoAlertType(e.alertType),e.period,e.openedAt,e.value,e.threshold,e.status,protoLabel()]);
   const canReadRules=()=>can('rule.read',{level:'group'});
   const canWriteRule=()=>can('rule.write',{level:'group'});
   const writeReason=()=>{const gateway=access();if(!gateway)return '权限网关未接入';if(typeof gateway.canWithReason==='function'){const r=gateway.canWithReason('rule.write',{level:'group'});if(r&&r.ok===false&&r.reason)return r.reason;}return '该身份未开放规则维护';};
@@ -469,8 +475,8 @@ const swapRows=(rows,n=swapN())=>rows.map(x=>{
        <button class="btn xs" data-rule-edit="${index}" ${writable?'':'disabled title="仅部管理员（演示身份 E 显式开启 rule.write）可维护"'}>编辑</button>
        ${rule.source==='自定义'?`<button class="btn xs" data-rule-delete="${index}" ${writable?'':'disabled title="仅部管理员（演示身份 E 显式开启 rule.write）可维护"'}>删除</button>`:'<span class="muted" style="font-size:11px">预设</span>'}
      </td></tr>`).join('');
-   return `<div class="kpi-grid four special-kpis">${V.card('规则总数',String(rules.length),'条','预设 + 自定义')}${V.card('启用规则',String(enabled),'条','停用后对应异常不再展示','green')}${V.card('停用规则',String(rules.length-enabled),'条','仅影响页面展示','orange')}${V.card('自定义规则',String(custom),'条','保存在当前页面内存')}</div>
-    <div class="rule-toolbar"><button type="button" class="btn primary" id="addRule" ${writable?'':'disabled title="仅部管理员（演示身份 E 显式开启 rule.write）可维护"'}>＋ 新增规则</button><span class="muted">${writable?'操作说明：点「停用/启用」切换是否参与展示；点「编辑」修改阈值与条件；自定义规则可删除。所有修改仅保存在当前页面，刷新还原。':'当前身份仅可查看适用规则定义与本范围命中样例；规则新增、编辑、停用由部管理员（演示身份 E 显式开启 rule.write）执行。'}</span></div>
+   return `<div class="kpi-grid four special-kpis">${V.card('规则总数',String(rules.length),'条','预设 + 自定义')}${V.card('启用规则',String(enabled),'条','规则启停状态（演示）','green')}${V.card('停用规则',String(rules.length-enabled),'条','历史异常继续展示','orange')}${V.card('自定义规则',String(custom),'条','保存在当前页面内存')}</div>
+    <div class="rule-toolbar"><button type="button" class="btn primary" id="addRule" ${writable?'':'disabled title="仅部管理员（演示身份 E 显式开启 rule.write）可维护"'}>＋ 新增规则</button><span class="muted">${writable?'操作说明：点「停用/启用」切换规则状态；点「编辑」修改阈值与条件；自定义规则可删除。所有修改仅保存在当前页面，刷新还原。':'当前身份仅可查看适用规则定义与本范围命中样例；规则新增、编辑、停用由部管理员（演示身份 E 显式开启 rule.write）执行。'}</span></div>
     <div class="table-scroll"><table class="data-table rule-table"><thead><tr><th>规则编号</th><th>规则名称</th><th>异常类型</th><th>级别</th><th>阈值</th><th>判定条件</th><th>命中样例</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows||`<tr><td colspan="9"><div class="empty">暂无规则</div></td></tr>`}</tbody></table></div>
     <div class="notice">规则为全集团统一定义，命中样例按当前身份的数据范围统计（未绑身份不显示命中）。预设 10 条规则覆盖抄表异常、表务异常、关联异常与流程异常；正式规则清单与阈值由甲方提供，本页为演示。${risk('L2','规则阈值与判定条件为预设样例，未接入规则引擎')}</div>`;
   }
@@ -499,7 +505,7 @@ const swapRows=(rows,n=swapN())=>rows.map(x=>{
   }
   function bindRules(){
    document.getElementById('addRule')?.addEventListener('click',()=>{if(!canWriteRule())return ruleRefuse(null,{name:'新增异常规则',detail:'点击新增'});openRuleModal();});
-   document.querySelectorAll('[data-rule-toggle]').forEach(button=>button.onclick=()=>{const rule=rules[+button.dataset.ruleToggle];if(!canWriteRule())return ruleRefuse(rule,{detail:'切换启停'});rule.enabled=!rule.enabled;ruleLog(rule,true,{detail:`启停→${rule.enabled?'启用':'停用'}`});draw();S().toast(`规则已${rule.enabled?'启用':'停用'}（仅影响当前页面展示）`);});
+   document.querySelectorAll('[data-rule-toggle]').forEach(button=>button.onclick=()=>{const rule=rules[+button.dataset.ruleToggle];if(!canWriteRule())return ruleRefuse(rule,{detail:'切换启停'});rule.enabled=!rule.enabled;ruleLog(rule,true,{detail:`启停→${rule.enabled?'启用':'停用'}`});draw();S().toast(`规则已${rule.enabled?'启用':'停用'}（仅内存，历史异常保留）`);});
    document.querySelectorAll('[data-rule-edit]').forEach(button=>button.onclick=()=>{const rule=rules[+button.dataset.ruleEdit];if(!canWriteRule())return ruleRefuse(rule,{detail:'点击编辑'});openRuleModal(+button.dataset.ruleEdit);});
    document.querySelectorAll('[data-rule-delete]').forEach(button=>button.onclick=()=>{const index=+button.dataset.ruleDelete,rule=rules[index];if(!canWriteRule())return ruleRefuse(rule,{detail:'点击删除'});if(rule.source!=='自定义'){ruleLog(rule,false,{detail:'预设规则删除',reason:'预设规则不可删除，可停用'});return S().toast('预设规则不可删除，可停用');}ruleLog(rule,true,{detail:'删除自定义规则'});rules.splice(index,1);draw();S().toast('自定义规则已删除（仅内存）');});
   }
@@ -524,58 +530,90 @@ const swapRows=(rows,n=swapN())=>rows.map(x=>{
         series:[{type:'pie',radius:['38%','64%'],center:['50%','44%'],data:data.map(d=>({name:d.name,value:d.count,percent:total?+(d.count/total*100).toFixed(2):0})),itemStyle:{borderColor:'#fff',borderWidth:2},label:{show:false}}]};},
     getRows:c=>{const data=countBy(c.data,c.state.dimension);const total=data.reduce((n,d)=>n+d.count,0);return data.map(d=>[d.name,d.count,total?+(d.count/total*100).toFixed(2):null]);},
     onClick:(params,ctx)=>{const rows=ctx.data.filter(a=>text(a[ctx.state.dimension])===text(params?.name));if(!rows.length)return;S().openModal({title:`${text(params.name)} · 异常明细`,body:V.table('alertPieRecords',alertHeaders,cells(alertRows(rows))),footer:'<button class="btn" id="exportAlertPie">导出当前明细CSV</button>'});document.getElementById('exportAlertPie').onclick=()=>emitCSV('异常占比明细.csv',alertHeaders,alertRows(rows),exportMeta('chart',ctx.data,ctx.scopeVersion,undefined,{chartId:'C-AL-03'}));}};
-
-  const html=`<section class="notice" id="alertScopeNote"></section><div class="tabs" role="tablist" aria-label="异常分类">${tabDefs.map(([key,label],i)=>`<button type="button" role="tab" data-alert-tab="${key}" class="${i===0?'active':''}" aria-selected="${i===0}">${label}</button>`).join('')}</div><section class="kpi-grid four" id="alertKpis" style="margin-bottom:12px"></section><section id="alertChartWrap" class="chart-grid"><div>${E.chartCard(def)}</div><div>${E.chartCard(stackDef)}</div><div>${E.chartCard(pieDef)}</div></section><section class="card"><div class="card-head"><span class="card-title-bar"></span><div><h2 class="card-title">异常分析与预警明细</h2><div class="card-subtitle" id="alertPanelSub">源状态与证据只读</div></div><div class="card-head-actions"><select id="alertType" class="control compact" aria-label="异常类型"><option value="">全部类型</option>${options(base().map(a=>a.type))}</select><select id="alertSeverity" class="control compact" aria-label="异常级别"><option value="">全部级别</option>${options(base().map(a=>a.severity))}</select><button class="btn" data-export-current>导出异常CSV</button></div></div><div id="alertTable"></div></section>`;
-  function notes(){
-   const tip={'meterState':'水表与户状态类异常；未立户有水量需结合远传与报装数据复核','dataAnomaly':'按 2026-09-24 会议，数据异常归入「数据集成与治理」菜单','readAnomaly':'拍照、定位、OCR 识别类异常按抄表任务样例展示','meterFault':'设备与档案类异常','illegal':'违规立户为专项视图，与异常状态水表存在交叉','flow':'流程异常来自源流程记录，只读','rules':canWriteRule()?'预设异常规则清单；可启用/停用、新增、编辑、删除（仅内存，不落盘）':'预设异常规则清单；当前身份只读，维护需部管理员（演示身份 E 显式开启 rule.write）'};
-   document.getElementById('alertScopeNote').innerHTML=S().icon('bell')+'<div><strong>'+esc(tabDefs.find(t=>t[0]===tab)[1].replace(/^[①②③④⑤⑥]\s*/,''))+'</strong><div class="muted">'+esc(tip[tab]||'')+'</div></div>'+risk('L1','拍照/定位/AI识别类异常缺源系统数据，演示分类与名单，不代表已接入');
-  }
-  function draw(){
+  const html=`<section class="notice" id="alertScopeNote"></section><div class="tabs" role="tablist" aria-label="异常分类">${tabDefs.map(([key,label])=>`<button type="button" role="tab" aria-selected="${key===tab}" class="${key===tab?'active':''}" data-alert-tab="${key}">${esc(label)}</button>`).join('')}</div><section class="kpi-grid four" id="alertKpis" style="margin-bottom:12px"></section><section id="alertChartWrap" class="chart-grid"><div>${E.chartCard(def)}</div><div>${E.chartCard(stackDef)}</div><div>${E.chartCard(pieDef)}</div></section><section class="card"><div class="card-head"><span class="card-title-bar"></span><div><h2 class="card-title" id="alertPanelTitle">异常分析与预警明细</h2><div class="card-subtitle" id="alertPanelSub">源状态与证据只读</div></div><div class="head-actions"><select id="alertType" class="control compact" aria-label="按异常类型筛选"><option value="">全部类型</option>${options(base().map(a=>a.type))}</select><select id="alertSeverity" class="control compact" aria-label="按级别筛选"><option value="">全部级别</option>${options(base().map(a=>a.severity))}</select><button class="btn" id="alertExportBtn" data-export-current>导出异常CSV</button></div></div><div id="alertTable"></div></section>`;
+  const notes=()=>{const tip={all:'当前授权范围内全部源异常记录，含基础信息类。',meterState:'异常状态水表＝表务异常＋立户相关异常。',dataAnomaly:'跨系统指数或档案不一致（源分类：关联异常），与「数据集成与治理」的数据异常同源。',readAnomaly:'抄表状态、拍照、定位与指数差异类异常。',meterFault:'设备与档案类异常（源分类：表务异常）。',illegal:'违规立户类：无表立户、表档未同步、户表号不匹配。',flow:'工单超时与流程节点滞留类异常。',basicInfo:'基础信息类异常，与「数据集成与治理」的基础信息异常同源。',remote:`${protoLabel()}：远传指数、水量与通信告警。`,rules:'规则配置仅保存在当前页面内存，历史异常继续展示。'}[tab]||'';
+   document.getElementById('alertScopeNote').innerHTML=`${S().icon('info')}<div>${esc(tip)}</div>`;};
+  // 远传页签：分页挂载（避免一次性渲染全部原型行），导出仍按全部授权且筛后结果，详情逐页重绑。
+  const drawRemote=(panel,rows)=>{
+   const pages=Math.max(1,Math.ceil(rows.length/remotePageSize));remotePage=Math.min(remotePage,pages);
+   const start=(remotePage-1)*remotePageSize,current=rows.slice(start,start+remotePageSize);
+   const display=current.map(row=>[...row.map(value=>esc(text(value))),`<button class="btn xs" data-alert-detail="${esc(row[0])}">查看详情</button>`]);
+   panel.innerHTML=`<div class="notice">${S().icon('info')}<div>${esc(protoLabel())}：远传告警为原型模拟推送，非真实接入；财务自然月按发生时间归期，业务账期按账期字段归期。</div>${risk('L1','远传告警与自动工单为演示样例，不代表生产在线状态')}</div>`
+    +V.table('alertRemoteTable',[...remoteHeaders,'详情'],display)
+    +`<div class="pagination"><button type="button" class="btn xs" data-alert-page="prev" ${remotePage===1?'disabled':''}>上一页</button><span>第 ${remotePage} / ${pages} 页 · 共 ${rows.length} 条</span><select id="alertPageSize" class="control compact" aria-label="每页条数">${[10,20,50].map(n=>`<option ${remotePageSize===n?'selected':''}>${n}</option>`).join('')}</select><button type="button" class="btn xs" data-alert-page="next" ${remotePage===pages?'disabled':''}>下一页</button></div>`;
+   panel.querySelectorAll('[data-alert-detail]').forEach(button=>button.onclick=()=>B.openAlert(button.dataset.alertDetail));
+   panel.querySelectorAll('[data-alert-page]').forEach(button=>button.onclick=()=>{remotePage+=button.dataset.alertPage==='next'?1:-1;drawRemote(panel,rows);});
+   panel.querySelector('#alertPageSize').onchange=e=>{remotePageSize=+e.target.value;remotePage=1;drawRemote(panel,rows);};
+  };
+  const draw=()=>{
+   const panel=document.getElementById('alertTable');
+   if(!panel||!panel.isConnected)return; // 范围回调可能在视图卸载后触发：不触碰已脱离 DOM 的面板
    notes();
-   const panel=document.getElementById('alertTable'),wrap=document.getElementById('alertChartWrap');
+   const wrap=document.getElementById('alertChartWrap'),kpiHost=document.getElementById('alertKpis');
+   const typeSel=document.getElementById('alertType'),sevSel=document.getElementById('alertSeverity'),exportBtn=document.getElementById('alertExportBtn');
+   const title=document.getElementById('alertPanelTitle'),sub=document.getElementById('alertPanelSub');
+   const setFilters=(visible,typeLabel,severityLabel)=>{typeSel.hidden=!visible;sevSel.hidden=!visible;exportBtn.hidden=!visible;typeSel.setAttribute('aria-label',typeLabel);sevSel.setAttribute('aria-label',severityLabel);};
+   const syncSelects=(typeOptions,severityOptions,typeEmpty,severityEmpty)=>{
+    typeSel.innerHTML=`<option value="">${typeEmpty}</option>`+typeOptions;
+    sevSel.innerHTML=`<option value="">${severityEmpty}</option>`+severityOptions;
+    typeSel.value=type;if(typeSel.value!==type){type='';typeSel.value='';}
+    sevSel.value=severity;if(sevSel.value!==severity){severity='';sevSel.value='';}
+   };
    if(!can('alert.read')){
-    wrap.hidden=true;
-    document.getElementById('alertKpis').innerHTML='';
-    panel.innerHTML=`<section class="card"><div class="card-body"><div class="empty"><div class="empty-title">当前身份未绑定数据范围</div><div class="empty-description">登录身份尚未映射到组织、线路或表册范围，按最小权限原则不展示异常与规则命中记录。</div></div></div></section>`;
-    stamp([],[],{module:'alert',sourceRows:[],title:'异常明细'});
-    return;
+    wrap.hidden=true;kpiHost.hidden=true;setFilters(false,'按异常类型筛选','按级别筛选');
+    title.textContent='异常分析与预警明细';sub.textContent='源状态与证据只读';
+    panel.innerHTML=`<div class="card">${empty('当前身份未绑定数据范围')}<p class="hint">登录身份尚未映射到组织、线路或表册范围，按最小权限原则不展示异常与规则命中记录。</p></div>`;
+    stamp([],[],{module:'alert',sourceRows:[],title:'异常明细'});return;
    }
    if(tab==='rules'){
-    wrap.hidden=true;
-    panel.innerHTML=rulePanel();
-    bindRules();
-    stamp([],[],{module:'alert',sourceRows:[],title:'异常规则管理'});
-    return;
+    wrap.hidden=true;kpiHost.hidden=true;setFilters(false,'按异常类型筛选','按级别筛选');
+    title.textContent='异常规则管理';sub.textContent='规则维护仅内存演示 · 启停不影响历史异常';
+    panel.innerHTML=rulePanel();bindRules();
+    stamp([],[],{module:'alert',sourceRows:[],title:'异常规则管理'});return;
    }
-   if(tab==='dataAnomaly'){
-    wrap.hidden=true;
-    panel.innerHTML=`<div class="empty">${S().icon('empty')||''}<div class="empty-title">数据异常已移至「数据集成与治理」</div><div class="empty-description">该分类按 2026-09-24 会议调整归属；请前往数据集成与治理页的「数据异常」页签查看。</div></div><div style="padding:0 16px 16px"><button type="button" class="btn primary" id="gotoDataAnomaly">前往数据集成与治理</button></div>`;
-    document.getElementById('gotoDataAnomaly').onclick=()=>location.hash='#/data?tab=dataAnomaly';
-    stamp([],[],{module:'alert',sourceRows:[],title:'数据异常'});
-    return;
+   if(tab==='remote'){
+    wrap.hidden=true;title.textContent='远传告警明细';
+    if(!protoInjected('remoteAlerts')){
+     kpiHost.hidden=true;setFilters(false,'按告警类型筛选','按状态筛选');
+     sub.textContent='远传告警数据未注入';
+     panel.innerHTML=`<div class="card">${empty('远传告警数据未注入')}<p class="hint">未检测到原型远传告警数据（WBPrototypeData.remoteAlerts）；注入后按当前身份授权范围与查询期间展示，不生成替代数据。</p></div>`;
+     stamp([],[],{module:'alert',sourceRows:[],title:'远传告警明细'});return;
+    }
+    kpiHost.hidden=false;setFilters(true,'按告警类型筛选','按状态筛选');
+    const scopedRemote=remoteBase();
+    syncSelects(options(scopedRemote.map(e=>protoAlertType(e.alertType))),options(scopedRemote.map(e=>e.status)),'全部告警类型','全部状态');
+    exportBtn.textContent='导出告警CSV';
+    const all=scopedRemote.filter(e=>(!type||protoAlertType(e.alertType)===type)&&(!severity||e.status===severity));
+    const byCompany=countBy(all,'company').sort((a,b)=>b.count-a.count);
+    kpiHost.innerHTML=V.card('远传告警',String(all.length),'条',protoLabel(),'alert','blue')
+     +V.card('待核查',String(all.filter(e=>e.status==='待核查').length),'条','状态为待核查','clock','orange')
+     +V.card('涉及经营单位',String(byCompany.length),'个',byCompany[0]?`最多：${byCompany[0].name}`:'当前范围无告警','building','green')
+     +V.card('告警类型',String(new Set(all.map(e=>protoAlertType(e.alertType))).size),'类','指数 / 水量 / 通信','layers','purple');
+    sub.textContent=`当前筛选 ${all.length} 条 · ${protoLabel()}`;
+    const rows=remoteRows(all,protoUserMap());
+    stamp(remoteHeaders,rows,{module:'alert',sourceRows:all,title:'远传告警明细'});
+    drawRemote(panel,rows);return;
    }
-   wrap.hidden=false;
+   wrap.hidden=false;kpiHost.hidden=false;setFilters(true,'按异常类型筛选','按级别筛选');
+   title.textContent='异常分析与预警明细';exportBtn.textContent='导出异常CSV';
+   const source=base();
+   syncSelects(options(source.map(a=>a.type)),options(source.map(a=>a.severity)),'全部类型','全部级别');
    const list0=alerts();
    const byCompany=countBy(list0,'company').sort((a,b)=>b.count-a.count);
    const pending=list0.filter(a=>text(a.severity)==='待核查'||!a.severity).length;
-   const kpiHost=document.getElementById('alertKpis');
-   if(kpiHost){
-     kpiHost.innerHTML=V.card('当前页签异常',String(list0.length),'条',tabDefs.find(t=>t[0]===tab)[2],'alert','blue')
-       +V.card('待核查',String(pending),'条','级别为待核查或无级别','clock','orange')
-       +V.card('涉及经营单位',String(byCompany.length),'个',byCompany[0]?`最多：${byCompany[0].name}`:'当前范围无异常','building','green')
-       +V.card('异常类型',String(new Set(list0.map(a=>text(a.type))).size),'类','当前页签范围','layers','purple');
-   }
-   if(!E.charts.get(stackDef.id))E.registerChart(stackDef.id,stackDef.id,stackDef);else E.refreshChart(stackDef.id);
-   if(!E.charts.get(pieDef.id))E.registerChart(pieDef.id,pieDef.id,pieDef);else E.refreshChart(pieDef.id);
-   alertTable(alerts(),'alertTable');
-   document.getElementById('alertPanelSub').textContent=`当前页签 ${alerts().length} 条 · ${tabDefs.find(t=>t[0]===tab)[2]}`;
-   stamp(alertHeaders,alertRows(list0),{module:'alert',sourceRows:list0,title:'异常明细'});
-  }
-  return{html,mount(){E.registerChart(def.id,def.id,def);draw();
-   document.querySelectorAll('[data-alert-tab]').forEach(button=>button.onclick=()=>{tab=button.dataset.alertTab;document.querySelectorAll('[data-alert-tab]').forEach(item=>{item.classList.toggle('active',item===button);item.setAttribute('aria-selected',String(item===button));});type='';severity='';document.getElementById('alertType').value='';document.getElementById('alertSeverity').value='';draw();E.clearCharts();E.registerChart(def.id,def.id,def);E.refreshChart(def.id);});
-   ['alertType','alertSeverity'].forEach(id=>document.getElementById(id).onchange=e=>{if(id==='alertType')type=e.target.value;else severity=e.target.value;draw();E.refreshChart(def.id);E.refreshChart(stackDef.id);E.refreshChart(pieDef.id);});
+   kpiHost.innerHTML=V.card('当前页签异常',String(list0.length),'条',tabDefs.find(t=>t[0]===tab)[2],'alert','blue')
+    +V.card('待核查',String(pending),'条','级别为待核查或无级别','clock','orange')
+    +V.card('涉及经营单位',String(byCompany.length),'个',byCompany[0]?`最多：${byCompany[0].name}`:'当前范围无异常','building','green')
+    +V.card('异常类型',String(new Set(list0.map(a=>text(a.type))).size),'类','当前页签范围','layers','purple');
+   [def,stackDef,pieDef].forEach(item=>{if(!E.charts.get(item.id))E.registerChart(item.id,item.id,item);else E.refreshChart(item.id);});
+   alertTable(list0,'alertTable');
+   sub.textContent=`当前页签 ${list0.length} 条 · ${tabDefs.find(t=>t[0]===tab)[2]}`;
+  };
+  return{html,mount(){draw();
+   document.querySelectorAll('[data-alert-tab]').forEach(button=>button.onclick=()=>{tab=button.dataset.alertTab;document.querySelectorAll('[data-alert-tab]').forEach(item=>{item.classList.toggle('active',item===button);item.setAttribute('aria-selected',String(item===button));});type='';severity='';remotePage=1;draw();});
+   ['alertType','alertSeverity'].forEach(id=>document.getElementById(id).onchange=e=>{if(id==='alertType')type=e.target.value;else severity=e.target.value;remotePage=1;draw();});
    WB.subscribe(draw);
-   onScopeReset('alert',()=>{tab='meterState';type='';severity='';draw();});}};
+   onScopeReset('alert',()=>{tab='all';type='';severity='';remotePage=1;draw();});}};
  };
  function countBy(rows,key){const map=new Map();rows.forEach(x=>{const value=text(x[key]);map.set(value,(map.get(value)||0)+1);});return [...map].map(([name,count])=>({name,count}));}
  function countOption(rows,key,label,unit){const data=countBy(rows,key);if(!data.length)return E.emptyOption();const option=E.barOption({data,metric:'count',seriesName:label});option.yAxis.name=unit;option.yAxis.minInterval=1;option.tooltip.valueFormatter=value=>`${fmt(value)} ${unit}`;option.series[0].label.formatter=p=>fmt(p.value);return option;}

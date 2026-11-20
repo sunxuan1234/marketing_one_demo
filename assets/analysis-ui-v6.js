@@ -1,7 +1,7 @@
-/* 营销一体化 V6 · 指标分析下钻 UI 层（九组 · 双整框 · 真实组织定位）。
+/* 营销一体化 V7 · 指标分析下钻 UI 层（双整框 · 真实组织定位）。
  * 只渲染不聚合：计算全部来自 WBAnalysis（frameResult/chartOption/tableRows/buildRanking/导出）。
  * 状态走 WB.state/URL：group/item/dim/view + group2/item2/dim2/view2 + compare，可前进后退与分享。
- * 公开接口：window.WBAnalysisUI = { readState, render }。 */
+ * 公开接口：window.WBAnalysisUI = { readState, render, groupHref }。 */
 (function () {
   'use strict';
   const E = window.WB.engine;
@@ -16,32 +16,44 @@
   const METRIC_GROUP = { sold_vol: 'sold', registered_count: 'reg', loss_rate_pct: 'loss', avg_price_yuan: 'price', charge_rate_pct: 'charge' };
   const DIM_LABELS = { children: '下级横评', company: '经营单位', org: '组织节点', admin: '行政区', nature: '用水性质', industry: '行业', caliber: '水表口径', meterType: '水表类型', manufacturer: '水表厂家', installYear: '安装年份', team: '班组', line: '线路', community: '小区', collection: '抄表到户', wholesale: '趸售标志' };
   const FRAME_KEYS = { f1: { g: 'group', i: 'item', d: 'dim', v: 'view' }, f2: { g: 'group2', i: 'item2', d: 'dim2', v: 'view2' } };
+  const LEGACY_FRAME_KEYS = { group2: 'g2', item2: 'i2', dim2: 'd2' };
   /* 全球筛选键：导航/hash 保留 + 排行冻结 filtersKey 共用。functional/booklet 亦是 views.matchRow 收窄键，漏带则刷新后范围变宽。 */
   const GLOBAL_KEYS = ['period', 'month', 'start', 'end', 'company', 'org', 'admin', 'nature', 'industry', 'caliberMm', 'caliber', 'meterType', 'team', 'line', 'functional', 'booklet', 'name', 'accountId', 'orgNodeId', 'metric'];
   const TOOL_RENDER = {
     user: { label: '组合查询与用户档案', run: () => window.WBBusiness.renderUser() },
     meter: { label: '表务督查工具', run: () => window.WBBusiness.renderMeter() },
-    alert: { label: '数据预警工具', run: () => window.WBBusiness.renderAlert() },
+    alert: { label: '数据预警工具', standalone: true },
     project: { label: '工程项目工具', run: () => window.WBBusiness.renderProject() },
     ar: { label: '应收账款工具', run: () => window.WBViews.renderAr() }
   };
 
   /* ---------- 状态读取（纯函数，URL/WB.state 归位） ---------- */
-  function groups() { const a = Ana(); return a && Array.isArray(a.GROUPS) ? a.GROUPS : []; }
+  function groups() { return window.WBAnalysisAccess.visibleGroups(); }
   function groupById(id) { return groups().find(g => g.id === id) || null; }
-  function itemDims(item) { return item && Array.isArray(item.dims) && item.dims.length ? item.dims : ['children']; }
+  function itemDims(item) { return Ana().frameDimensions(item).dims; }
+  function frameValue(s, key) {
+    const legacyKey = LEGACY_FRAME_KEYS[key];
+    return s[key] || (legacyKey ? s[legacyKey] : undefined);
+  }
   function normFrame(s, keys, defGroup) {
     const gs = groups();
-    let g = gs.find(x => x.id === s[keys.g]);
-    if (!g) g = gs.find(x => x.id === defGroup) || gs[0] || null;
-    const item = g ? (g.items.find(i => i.id === s[keys.i]) || g.items[0]) : null;
+    const itemId = frameValue(s, keys.i), dim = frameValue(s, keys.d);
+    const groupId = Ana().migrateLegacyGroup(frameValue(s, keys.g), itemId);
+    const original = Ana().GROUPS.find(g => g.id === groupId);
+    let g = gs.find(x => x.id === groupId);
+    const hiddenItem = original?.items.find(i => i.id === itemId && !window.WBAnalysisAccess.itemVisible(original.id, i.id));
+    if ((original && !g) || hiddenItem || !gs.length) {
+      return { group: original?.id || '', item: itemId || '', dim: dim || '', view: '', denied: true };
+    }
+    if (!g) g = gs.find(x => x.id === defGroup) || gs[0];
+    const item = g.items.find(i => i.id === itemId) || Ana().defaultItemOf(g);
     const dims = itemDims(item);
     const explicitView = s[keys.v] === 'table' || s[keys.v] === 'chart';
     const defaultView = item && item.id === 'price.calc' ? 'table' : 'chart';
     return {
       group: g ? g.id : '',
       item: item ? item.id : '',
-      dim: dims.indexOf(s[keys.d]) >= 0 ? s[keys.d] : dims[0],
+      dim: dims.includes(dim) ? dim : dims[0],
       view: explicitView ? s[keys.v] : defaultView
     };
   }
@@ -56,8 +68,17 @@
   function noticeInvalid(st) {
     const s = window.WB.state || {}; const fixes = [];
     const chk = (raw, val, label) => { if (raw != null && raw !== '' && raw !== val) fixes.push(label); };
-    chk(s.group, st.f1.group, '组'); chk(s.item, st.f1.item, '项目'); chk(s.dim, st.f1.dim, '维度'); chk(s.view, st.f1.view, '视图');
-    if (st.compare) { chk(s.group2, st.f2.group, '对比组'); chk(s.item2, st.f2.item, '对比项目'); chk(s.dim2, st.f2.dim, '对比维度'); chk(s.view2, st.f2.view, '对比视图'); }
+    const chkDim = (raw, frame, label) => {
+      const item = groupById(frame.group)?.items.find(i => i.id === frame.item);
+      if (raw === 'children' && item?.dims.includes(raw)) return;
+      chk(raw, frame.dim, label);
+    };
+    if (!st.f1.denied) { chk(Ana().migrateLegacyGroup(s.group, s.item), st.f1.group, '组'); chk(s.item, st.f1.item, '项目'); chkDim(s.dim, st.f1, '维度'); chk(s.view, st.f1.view, '视图'); }
+    if (st.compare && !st.f2.denied) {
+      const item2 = frameValue(s, 'item2');
+      chk(Ana().migrateLegacyGroup(frameValue(s, 'group2'), item2), st.f2.group, '对比组');
+      chk(item2, st.f2.item, '对比项目'); chkDim(frameValue(s, 'dim2'), st.f2, '对比维度'); chk(s.view2, st.f2.view, '对比视图');
+    }
     if (!fixes.length) return;
     const sig = JSON.stringify([s.group, s.item, s.dim, s.view, s.group2, s.item2, s.dim2, s.view2, fixes]);
     if (sig === lastNoticeSig) return;
@@ -85,20 +106,38 @@
     return cur.scope.nodeIds.has(id);
   }
   /* 帧/组织切换统一走 URL：保留全球筛选，scopeGuard 由 App.navigate 负责。 */
-  function nav(patch) {
-    const s = window.WB.state, st = readState(), p = {};
+  function drillParams(st, patch) {
+    const s = window.WB.state, p = {};
     GLOBAL_KEYS.forEach(k => { if (s[k] != null && s[k] !== '') p[k] = s[k]; });
-    p.group = st.f1.group; p.item = st.f1.item; p.dim = st.f1.dim; p.view = st.f1.view;
-    if (st.compare) { p.compare = '1'; p.group2 = st.f2.group; p.item2 = st.f2.item; p.dim2 = st.f2.dim; p.view2 = st.f2.view; }
+    if (st) {
+      p.group = st.f1.group; p.item = st.f1.item; p.dim = st.f1.dim; p.view = st.f1.view;
+      if (st.compare) { p.compare = '1'; p.group2 = st.f2.group; p.item2 = st.f2.item; p.dim2 = st.f2.dim; p.view2 = st.f2.view; }
+    }
     Object.assign(p, patch);
     Object.keys(p).forEach(k => { if (p[k] == null || p[k] === '') delete p[k]; });
-    App().navigate('drill', p);
+    return p;
   }
+  function nav(patch) { App().navigate('drill', drillParams(readState(), patch)); }
+  function groupSelection(group, keys, dim) {
+    const item = Ana().defaultItemOf(group);
+    const dims = itemDims(item);
+    return { [keys.g]: group.id, [keys.i]: item.id, [keys.d]: dims.includes(dim) ? dim : dims[0], [keys.v]: '', metric: '' };
+  }
+  function groupHref(groupId, { preserve = false } = {}) {
+    const group = groupById(groupId) || groups()[0];
+    if (!group) return '#/drill';
+    const st = App().current === 'drill' ? readState() : null;
+    const patch = preserve && !st?.f1.denied && st?.f1.group === group.id ? {} : groupSelection(group, FRAME_KEYS.f1, st?.f1.dim);
+    return '#/drill?' + new URLSearchParams(drillParams(st, patch));
+  }
+  const globalParams = () => drillParams(null, {});
+  function alertHref() { const q = new URLSearchParams(globalParams()).toString(); return '#/alert' + (q ? '?' + q : ''); }
 
   /* ---------- 渲染 ---------- */
   const calc = new Map();           // fk -> frameResult（render 计算一次，mount 复用）
   const frameCharts = new Map();    // fk -> echarts 实例（自管生命周期，不进 E.charts）
   let activeTool = null;            // {key, groupId} 同页工具视图（临时态，身份切换清空）
+  let compareCollapsed = false;
   const chartObservers = new Map(); // fk -> ResizeObserver（随 disposeCharts 释放）
   const chartSizes = new Map();     // fk -> 上次已应用 {width,height}，尺寸未变不重绘
   let resizeTimer = null;
@@ -174,17 +213,19 @@
     disposeCharts();
     calc.clear();
     const st = readState();
+    if (!st.compare) compareCollapsed = false;
     noticeInvalid(st);
     const cur = A().current();
     if (cur.rangeStatus === 'unbound' || !cur.scope) {
       return { html: '<div class="an6"><div class="an6-empty an6-empty-lg">' + icon('shield') + '<h3>未绑定责任范围</h3><p>当前身份没有可分析的组织范围。请在账号面板选择演示身份后重试；未绑定状态不展示任何数值。</p></div></div>', mount() {} };
     }
     const node = effectiveNode();
+    if (activeTool && !groupById(activeTool.groupId)) activeTool = null;
     let html = '<div class="an6">' + orgLocatorHtml(node, cur) + toolbarHtml(st);
     if (activeTool) html += toolHtml();
     else {
       html += '<div class="an6-frames' + (st.compare ? ' is-compare' : '') + '">' + frameHtml('f1', st.f1, false);
-      if (st.compare) html += frameHtml('f2', st.f2, true);
+      if (st.compare) html += compareCollapsed ? collapsedCompareHtml(st.f2) : frameHtml('f2', st.f2, true);
       html += '</div>';
     }
     html += '</div>';
@@ -231,10 +272,36 @@
     return '<div class="an6-toolbar">' +
       '<div class="an6-toolbar-left">' + fillBtn + fillHint + '</div>' +
       '<div class="an6-toolbar-right">' +
-        (st.compare ? '' : '<button type="button" class="btn" data-an6-compare-add>' + icon('plus') + '添加对比框</button>') +
+        (st.compare || !groups().length ? '' : '<button type="button" class="btn" data-an6-compare-add>' + icon('plus') + '添加对比框</button>') +
         '<button type="button" class="btn" data-an6-report-html title="导出完整月报 HTML">' + icon('file') + '月报 HTML</button>' +
         '<button type="button" class="btn" data-an6-report-zip title="导出月报 HTML 与数据">' + icon('download') + '月报 ZIP</button>' +
       '</div></div>';
+  }
+
+  function compareActions(collapsed) {
+    return '<button type="button" class="btn xs" data-an6-compare-toggle aria-expanded="' + !collapsed + '" aria-controls="an6-frame-body-f2">' +
+      icon(collapsed ? 'chevronDown' : 'chevronUp') + (collapsed ? '展开对比框' : '收起对比框') + '</button>' +
+      '<button type="button" class="btn xs an6-remove" data-an6-compare-remove>' + icon('close') + '移除对比框</button>';
+  }
+
+  function collapsedCompareHtml(fs) {
+    const group = groupById(fs.group);
+    const item = group?.items.find(i => i.id === fs.item);
+    const dim = fs.dim === 'children' && !Ana().frameDimensions(item).peer ? '' : DIM_LABELS[fs.dim];
+    const summary = fs.denied ? '当前角色和组织层级无可见内容' : [group?.name, item?.label, dim].filter(Boolean).join(' · ');
+    return '<section class="an6-frame card" data-an6-frame="f2" aria-label="分析框二">' +
+      '<header class="an6-frame-head an6-frame-head-collapsed"><span class="an6-frame-badge">对比框</span>' +
+      '<p class="an6-collapsed-summary">' + esc(summary) + '</p>' +
+      '<div class="an6-frame-actions">' + compareActions(true) + '</div></header>' +
+      '<div class="an6-frame-body" id="an6-frame-body-f2" hidden></div></section>';
+  }
+
+  function moreActions(fk, content) {
+    const id = 'an6-more-panel-' + fk;
+    const label = (fk === 'f1' ? '主分析框' : '对比框') + '更多操作';
+    return '<div class="an6-more" data-an6-more-wrap>' +
+      '<button type="button" class="icon-btn" data-an6-more="' + fk + '" aria-label="' + label + '" title="' + label + '" aria-expanded="false" aria-controls="' + id + '">' + icon('more') + '</button>' +
+      '<div class="an6-more-panel" id="' + id + '" role="group" aria-label="' + label + '" hidden>' + content + '</div></div>';
   }
 
   function frameHtml(fk, fs, removable) {
@@ -243,13 +310,19 @@
     const g = groupById(fs.group);
     const item = c.item;
     const result = c.result;
-    const keys = FRAME_KEYS[fk];
-    const groupOpts = groups().map(x => '<option value="' + esc(x.id) + '"' + (x.id === fs.group ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('');
-    const itemOpts = (g ? g.items : []).map(x => '<option value="' + esc(x.id) + '"' + (x.id === fs.item ? ' selected' : '') + '>' + esc(x.label) + '</option>').join('');
-    const dimOpts = itemDims(item).map(d => '<option value="' + esc(d) + '"' + (d === fs.dim ? ' selected' : '') + '>' + esc(DIM_LABELS[d] || d) + '</option>').join('');
+    const userTool = g?.tool === 'user';
+    const placeholder = '<option value="" disabled selected>请选择</option>';
+    const groupOpts = (g ? '' : placeholder) + groups().map(x => '<option value="' + esc(x.id) + '"' + (x.id === fs.group ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('');
+    const itemOpts = (fs.denied ? placeholder : '') + (g ? g.items : []).map(x => '<option value="' + esc(x.id) + '"' + (x.id === fs.item ? ' selected' : '') + '>' + esc(x.label) + '</option>').join('');
+    const dims = itemDims(item);
+    const showDim = dims.length > 1 || dims[0] !== 'children' || c.peer;
+    const dimOpts = showDim ? dims.map(d => '<option value="' + esc(d) + '"' + (d === fs.dim ? ' selected' : '') + '>' + esc(DIM_LABELS[d] || d) + '</option>').join('') : '';
     const swapN = window.WB.state.swapN === 3 ? 3 : 2;
     const swapPeriod = item && item.type === 'swapVolume' ? '<label><span>对比周期</span><select class="control sm" data-an6-param="swapN" aria-label="换表水量对比周期"><option value="2"' + (swapN === 2 ? ' selected' : '') + '>2期</option><option value="3"' + (swapN === 3 ? ' selected' : '') + '>3期</option></select></label>' : '';
-    const tool = g && g.tool && TOOL_RENDER[g.tool] ? '<button type="button" class="btn xs" data-an6-tool="' + esc(g.tool) + '" data-an6-tool-group="' + esc(g.id) + '" title="在本页打开组内工具，返回分析不丢全局筛选">' + icon('sliders') + esc(TOOL_RENDER[g.tool].label) + '</button>' : '';
+    const toolDef = g && g.tool ? TOOL_RENDER[g.tool] : null;
+    const tool = toolDef ? (toolDef.standalone
+      ? '<a class="btn xs" href="' + esc(alertHref()) + '" title="打开独立预警模块（保留当前全局筛选与组织定位）">' + icon('bell') + esc(toolDef.label) + '</a>'
+      : '<button type="button" class="btn xs" data-an6-tool="' + esc(g.tool) + '" data-an6-tool-group="' + esc(g.id) + '" title="在本页打开组内工具，返回分析不丢全局筛选">' + icon('sliders') + esc(toolDef.label) + '</button>') : '';
     /* 源缺/空态帧导出约束：CSV 禁用并明示原因；核心 chartOption 对空态返回 null，PNG 无空态证据可导，同样禁用。正常帧不受影响。 */
     const rowCount = Array.isArray(result.rows) ? result.rows.length : 0;
     /* kind:'table' 且无有效 result.chart（同 header PNG 禁用判定）的明细项有 rows 时：本框有效视图强制 table（不改 URL/全局态），可绘图项保留用户原 view。 */
@@ -268,12 +341,12 @@
     /* 关联明细下钻入口：仅当核心产出 detail.rows 有值时出现（computeCommunity 考核总表→直供/二次加压）。 */
     const detailBtn = (result.detail && Array.isArray(result.detail.rows) && result.detail.rows.length)
       ? '<button type="button" class="btn xs" data-an6-detail="' + fk + '" title="查看关联明细">' + icon('list') + '关联明细</button>' : '';
-    const actions =
-      (rankInapplicable(result) ? '' : '<button type="button" class="btn xs" data-an6-rank="' + fk + '" title="查看变化对象排行">' + icon('trend') + '变化对象</button>') +
-      detailBtn +
+    const downloads =
       '<button type="button" class="btn xs" data-an6-png="' + fk + '"' + (pngBlocked ? ' disabled' : '') + ' title="' + esc(pngTitle) + '">' + icon('download') + 'PNG</button>' +
-      '<button type="button" class="btn xs" data-an6-csv="' + fk + '"' + (csvBlocked ? ' disabled' : '') + ' title="' + esc(csvTitle) + '">' + icon('download') + 'CSV</button>' + tool +
-      (removable ? '<button type="button" class="icon-btn an6-remove" data-an6-compare-remove aria-label="移除对比框" title="移除对比框">' + icon('close') + '</button>' : '');
+      '<button type="button" class="btn xs" data-an6-csv="' + fk + '"' + (csvBlocked ? ' disabled' : '') + ' title="' + esc(csvTitle) + '">' + icon('download') + 'CSV</button>';
+    const actions =
+      (fs.denied ? '' : (item?.type === 'changeRank' ? '<button type="button" class="btn xs" data-an6-rank="' + fk + '" title="查看用户水量变化排行">' + icon('trend') + '变化对象</button>' : '') + detailBtn + (userTool ? '' : tool) + moreActions(fk, downloads + (userTool ? tool : ''))) +
+      (removable ? compareActions(false) : '');
     let body;
     if (result.empty) {
       body = '<div class="an6-empty">' + icon('empty') + '<p>' + esc(result.empty) + '</p></div>';
@@ -282,29 +355,33 @@
     } else if (view === 'table') {
       body = tableHtml(result, fk);
     } else {
-      body = '<div class="an6-chart" id="an6-chart-' + fk + '" data-an6-chart="' + fk + '" role="img" aria-label="' + esc(item.label) + '图表"></div>';
+      const wide = result.chart?.composition === 'dual-donut' || a.hasSharePanel(result) ? 'composition'
+        : result.chart && result.chart.kind !== 'pie' && rowCount >= 12 ? 'density' : '';
+      body = '<div class="an6-chart-wrap' + (wide ? ' is-wide" data-an6-wide="' + wide : '') + '">' +
+        '<div class="an6-chart" id="an6-chart-' + fk + '" data-an6-chart="' + fk + '" role="img" aria-label="' + esc(item.label) + '图表"></div></div>';
     }
     const note = businessNote(item, result);
     const sourceBadge = result.synthetic ? '<span class="an6-source-badge">' + icon('alert') + '数据来源：' + esc(result.sourceLabel || '原型模拟数据（非真实接入）') + '</span>' : '';
     const node = effectiveNode();
     /* 期间按 item.period 覆盖（与核心 computeTotal/computeTrend 同口径），避免全局年累计错标当月/近年数据。 */
     const periodState = item && item.period ? Object.assign({}, window.WB.state || {}, { period: item.period }) : (window.WB.state || {});
-    const meta = '<div class="an6-frame-meta"><span>维度 · ' + esc(DIM_LABELS[fs.dim] || fs.dim) + '</span><span>组织 · ' + esc(node ? node.name : '未定位') + '</span><span>期间 · ' + esc(E.periodLabel(periodState)) + '</span>' + sourceBadge + '</div>';
+    const dimMeta = showDim ? '<span>维度 · ' + esc(DIM_LABELS[fs.dim] || fs.dim) + '</span>' : '';
+    const meta = '<div class="an6-frame-meta">' + dimMeta + '<span>组织 · ' + esc(node ? node.name : '未定位') + '</span><span>期间 · ' + esc(E.periodLabel(periodState)) + '</span>' + sourceBadge + '</div>';
     return '<section class="an6-frame card" data-an6-frame="' + fk + '" aria-label="分析框 ' + (fk === 'f1' ? '一' : '二') + '">' +
       '<header class="an6-frame-head">' +
         '<span class="an6-frame-badge">' + (fk === 'f1' ? '主分析框' : '对比框') + '</span>' +
         '<div class="an6-frame-selects">' +
           '<label><span>指标组</span><select class="control sm" data-an6-select="' + fk + '" data-an6-kind="g" aria-label="选择指标组">' + groupOpts + '</select></label>' +
           '<label><span>分析项</span><select class="control sm" data-an6-select="' + fk + '" data-an6-kind="i" aria-label="选择分析项">' + itemOpts + '</select></label>' +
-          '<label><span>维度</span><select class="control sm" data-an6-select="' + fk + '" data-an6-kind="d" aria-label="选择分析维度">' + dimOpts + '</select></label>' + swapPeriod +
+          (showDim ? '<label><span>维度</span><select class="control sm" data-an6-select="' + fk + '" data-an6-kind="d" aria-label="选择分析维度">' + dimOpts + '</select></label>' : '') + swapPeriod +
         '</div>' +
-        '<div class="an6-seg" role="group" aria-label="视图切换">' +
+        (fs.denied ? '' : '<div class="an6-seg" role="group" aria-label="视图切换">' +
           '<button type="button" data-an6-view="' + fk + '" data-an6-view-val="chart" aria-pressed="' + (view === 'chart') + '"' + (tableOnly ? ' disabled title="此项为明细表格，无图表"' : '') + '>' + icon('chart') + '图表</button>' +
           '<button type="button" data-an6-view="' + fk + '" data-an6-view-val="table" aria-pressed="' + (view === 'table') + '">' + icon('list') + '表格</button>' +
-        '</div>' +
+        '</div>') +
         '<div class="an6-frame-actions">' + actions + '</div>' +
       '</header>' +
-      '<div class="an6-frame-body">' + body + note + meta + '</div>' +
+      '<div class="an6-frame-body" id="an6-frame-body-' + fk + '">' + body + note + meta + '</div>' +
       '</section>';
   }
 
@@ -313,23 +390,23 @@
     const headers = tr.headers || [];
     const raw = result.rows || [];
     const head = headers.map(h => '<th class="' + (h.align === 'right' ? 'is-right' : '') + '">' + esc(h.label) + '</th>').join('');
+    const c = calc.get(fk);
     const body = (tr.rows || []).map((row, i) => {
       const src = raw[i] || {};
+      const canRank = c && Ana().contextAvailable(c, i);
       const cells = headers.map((h, ci) => {
         let v = row[h.key];
         if (ci === 0) {
           const label = v == null ? '—' : String(v);
           if (src.userId || src.accountId) {
             v = '<span class="an6-acct">' + esc(label) + (src.userId ? '<button type="button" class="an6-profile" data-an6-profile="' + esc(src.userId) + '" title="打开用户档案">' + icon('user') + '档案</button>' : '') + '</span>';
+          } else if (canRank) {
+            v = '<button type="button" class="an6-context-link" data-an6-context-row="' + i + '" data-an6-context-frame="' + fk + '" aria-haspopup="dialog" title="查看相关对象排名">' + esc(label) + '</button>';
           } else v = esc(label);
         } else v = esc(v == null ? '—' : String(v));
         return '<td class="' + (h.align === 'right' ? 'is-right' : '') + '">' + v + '</td>';
       }).join('');
-      const isUser = !!(src.userId || src.accountId);
-      const itType = ((calc.get(fk) || {}).item || {}).type;
-      const noRank = itType === 'changeRank' || itType === 'trend';
-      const attrs = src.userId ? ' class="is-user" data-an6-rowprofile="' + esc(src.userId) + '" title="查看用户档案"'
-        : (!isUser && !noRank && !rankInapplicable(result) && src.name != null ? ' class="is-dim" data-an6-rankrow="' + fk + '" data-an6-rowname="' + esc(String(src.name)) + '" title="查看变化对象排行"' : '');
+      const attrs = src.userId ? ' class="is-user" data-an6-rowprofile="' + esc(src.userId) + '" title="查看用户档案"' : '';
       return '<tr data-an6-row="' + i + '"' + attrs + '>' + cells + '</tr>';
     }).join('');
     let foot = '';
@@ -374,7 +451,7 @@
   }
   function initCharts(st) {
     const list = [['f1', st.f1]];
-    if (st.compare) list.push(['f2', st.f2]);
+    if (st.compare && !compareCollapsed) list.push(['f2', st.f2]);
     list.forEach(([fk, fs]) => {
       const c = calc.get(fk);
       if (effectiveView(fs, c && c.result) !== 'chart') return;
@@ -394,21 +471,19 @@
       const inst = window.echarts.init(el, null, { width: size.width, height: size.height });
       inst.setOption(opt);
       inst.on('click', p => {
-        if (!p) return;
-        /* 重点用户双环等组合图：切片标记 chartAction:'table' → 直接开本框明细表格，不弹排行。 */
-        if (p.data && p.data.chartAction === 'table') { toFrameTable(fk); return; }
-        if (p.name == null || p.name === '') return;
+        if (!p || frameCharts.get(fk) !== inst || p.componentType !== 'series' || !Number.isInteger(p.dataIndex)) return;
+        if (p.data?.chartAction === 'table') { toFrameTable(fk); return; }
         const cc = calc.get(fk);
-        const itm = cc && cc.item;
-        if (itm && itm.type === 'changeRank') {
-          const row = ((cc.result && cc.result.rows) || []).find(r => r.name === p.name);
-          if (row && row.userId) window.WBBusiness.openProfile(row.userId);
-          else shell().toast('该图表条目没有可定位的用户档案', 'warning');
+        const row = cc?.result.rows[p.dataIndex];
+        if (!row || p.name !== row.name) return;
+        if (cc.item.type === 'changeRank') {
+          if (row.userId) window.WBBusiness.openProfile(row.userId);
           return;
         }
-        /* 原型事件/台账明细项排行不适用：柱状点击改开本框表格明细，不弹空的「不适用排行」弹窗。 */
-        if (rankInapplicable(cc && cc.result)) { toFrameTable(fk); return; }
-        openRanking(fk, itm && itm.type === 'trend' ? '' : String(p.name));
+        const model = cc.result.chart;
+        const key = p.seriesType === 'pie' ? (model.shareKey || (model.kind === 'pie' && model.series[0]?.key))
+          : model.series.find(series => series.name === p.seriesName && (series.type || 'bar') === p.seriesType)?.key;
+        if (key) openContext(fk, p.dataIndex, key);
       });
       frameCharts.set(fk, inst);
       observeChart(fk, el, inst, c.result);
@@ -438,13 +513,50 @@
     input.addEventListener('input', applyFilter);
     clearBtn.addEventListener('click', () => { input.value = ''; applyFilter(); input.focus(); });
   }
+  function setMore(trigger, open) {
+    const panel = document.getElementById(trigger.getAttribute('aria-controls'));
+    const restoreFocus = !open && panel.contains(document.activeElement);
+    trigger.setAttribute('aria-expanded', String(open));
+    panel.hidden = !open;
+    trigger.closest('.an6-frame').classList.toggle('is-more-open', open);
+    if (restoreFocus) trigger.focus({ preventScroll: true });
+  }
+
+  function openMoreTrigger() { return document.querySelector('[data-an6-more][aria-expanded="true"]'); }
+  document.addEventListener('click', ev => {
+    const trigger = openMoreTrigger();
+    if (trigger && !trigger.closest('[data-an6-more-wrap]').contains(ev.target)) setMore(trigger, false);
+  });
+  document.addEventListener('keydown', ev => {
+    if (ev.key !== 'Escape') return;
+    const trigger = openMoreTrigger();
+    if (trigger) setMore(trigger, false);
+  });
+
   function onClick(ev) {
-    const t = ev.target.closest('[data-an6-org],[data-an6-compare-add],[data-an6-compare-remove],[data-an6-fill],[data-an6-report-html],[data-an6-report-zip],[data-an6-view],[data-an6-png],[data-an6-csv],[data-an6-profile],[data-an6-tool],[data-an6-back],[data-an6-rank],[data-an6-rankrow],[data-an6-rowprofile],[data-an6-detail]');
+    const t = ev.target.closest('[data-an6-org],[data-an6-more],[data-an6-compare-add],[data-an6-compare-toggle],[data-an6-compare-remove],[data-an6-fill],[data-an6-report-html],[data-an6-report-zip],[data-an6-view],[data-an6-png],[data-an6-csv],[data-an6-profile],[data-an6-tool],[data-an6-back],[data-an6-rank],[data-an6-context-row],[data-an6-rowprofile],[data-an6-detail]');
     if (!t) return;
     if (t.disabled) return;
+    const open = openMoreTrigger();
+    if (t.hasAttribute('data-an6-more')) {
+      if (open && open !== t) setMore(open, false);
+      setMore(t, open !== t);
+      return;
+    }
+    if (open) setMore(open, false);
     if (t.dataset.an6Org != null) { nav({ orgNodeId: t.dataset.an6Org }); return; }
     if (t.hasAttribute('data-an6-compare-add')) { nav({ compare: '1' }); return; }
-    if (t.hasAttribute('data-an6-compare-remove')) { nav({ compare: '', group2: '', item2: '', dim2: '', view2: '' }); return; }
+    if (t.hasAttribute('data-an6-compare-toggle')) {
+      compareCollapsed = !compareCollapsed;
+      App().render(false);
+      document.querySelector('[data-an6-compare-toggle]')?.focus({ preventScroll: true });
+      return;
+    }
+    if (t.hasAttribute('data-an6-compare-remove')) {
+      compareCollapsed = false;
+      nav({ compare: '', group2: '', item2: '', dim2: '', view2: '' });
+      return;
+    }
     if (t.hasAttribute('data-an6-fill')) { const S = window.WBSupplement; if (S && typeof S.openFillUI === 'function') S.openFillUI(); else shell().toast('人工填报模块未加载', 'err'); return; }
     if (t.hasAttribute('data-an6-report-html') || t.hasAttribute('data-an6-report-zip')) {
       const R = window.WBReportV6;
@@ -455,8 +567,8 @@
     if (t.dataset.an6View) { const fk = t.dataset.an6View; nav({ [FRAME_KEYS[fk].v]: t.dataset.an6ViewVal }); return; }
     if (t.dataset.an6Png) { Ana().exportFramePng(t.dataset.an6Png); return; }
     if (t.dataset.an6Csv) { Ana().exportFrameCsv(t.dataset.an6Csv); return; }
-    if (t.dataset.an6Rank) { openRanking(t.dataset.an6Rank, ''); return; }
-    if (t.dataset.an6Rankrow) { openRanking(t.dataset.an6Rankrow, t.dataset.an6Rowname || ''); return; }
+    if (t.dataset.an6Rank) { openRanking(t.dataset.an6Rank); return; }
+    if (t.dataset.an6ContextRow != null) { openContext(t.dataset.an6ContextFrame, Number(t.dataset.an6ContextRow)); return; }
     if (t.dataset.an6Detail) { openDetail(t.dataset.an6Detail); return; }
     if (t.dataset.an6Rowprofile) { window.WBBusiness.openProfile(t.dataset.an6Rowprofile); return; }
     if (t.dataset.an6Profile) { window.WBBusiness.openProfile(t.dataset.an6Profile); return; }
@@ -476,16 +588,20 @@
     if (!sel) return;
     const fk = sel.dataset.an6Select, kind = sel.dataset.an6Kind, keys = FRAME_KEYS[fk];
     if (kind === 'g') {
-      const g = groupById(sel.value); const item = g && g.items[0];
-      nav({ [keys.g]: sel.value, [keys.i]: item ? item.id : '', [keys.d]: item ? itemDims(item)[0] : '' });
+      const group = groupById(sel.value);
+      if (!group) return;
+      if (fk === 'f1') activeTool = null;
+      const patch = groupSelection(group, keys, readState()[fk].dim);
+      if (fk === 'f2') delete patch.metric;
+      nav(patch);
     } else if (kind === 'i') {
       const g = groupById(readState()[fk].group); const item = g && g.items.find(x => x.id === sel.value);
-      nav({ [keys.i]: sel.value, [keys.d]: item ? itemDims(item)[0] : '' });
+      if (item) nav({ [keys.i]: item.id, [keys.d]: itemDims(item)[0] });
     } else if (kind === 'd') nav({ [keys.d]: sel.value });
   }
 
   /* ---------- 变化对象弹窗（80/20）：入选/排序全部委托核心 buildRanking，UI 只展示、筛 TopN、导出 ---------- */
-  let ranking = null; // {fk,rowName,direction,compare,topN,root,models,frozen}
+  let ranking = null;
   function closeRanking() {
     if (ranking && ranking.root) { try { ranking.root.close(); } catch (_) {} }
     ranking = null;
@@ -498,8 +614,29 @@
     if (v == null || isNaN(v)) return '—';
     return Number(v).toLocaleString('zh-CN', { minimumFractionDigits: dec || 0, maximumFractionDigits: dec || 0 });
   }
-  /* 原型事件/台账明细项：水量80/20排行不是其明细口径（result.rankingApplicable===false）。排行入口隐藏、柱状点击改开本框表格明细，绝不弹空的「不适用排行」弹窗；名单三类 rankingApplicable=true 照常排行（后端已 cohort 限定）。 */
-  function rankInapplicable(result) { return !!result && result.rankingApplicable === false; }
+  let contextModal = null;
+  function closeContext() { if (contextModal) contextModal.close(); }
+  function openContext(fk, index, seriesKey) {
+    const c = calc.get(fk);
+    if (!c) return;
+    const ranking = Ana().contextRanking(c, index, seriesKey);
+    if (!ranking) return;
+    closeRanking(); closeDetail(); closeContext();
+    const { metric, label, rows, total } = ranking;
+    const selected = rows.find(row => row.selected);
+    const metricLabel = metric.label + (metric.unit ? '（' + metric.unit + '）' : '');
+    const body = rows.map(row => '<tr' + (row.selected ? ' class="is-selected"' : '') + '><td>' + row.rank + '</td><td>' + esc(row.name) + (row.selected ? '<span class="an6-rank-tag">当前对象</span>' : '') + '</td><td class="is-right">' + esc(num(row.value, metric.dec)) + '</td></tr>').join('');
+    const source = c.result.sourceLabel || (c.result.manualSource ? '手动填报' : (c.result.synthetic ? '原型模拟数据（非真实接入）' : '演示数据（合成样例）'));
+    contextModal = shell().openModal({
+      title: c.item.label,
+      subtitle: metricLabel + '排名 · ' + selected.name,
+      icon: 'trend',
+      body: '<div class="an6-rank"><div class="an6-rank-period"><span>' + esc(effectiveNode()?.name || '') + '</span><span>' + esc(c.result.periodLabel) + '</span><span>' + esc(source) + '</span></div>' +
+        '<div class="an6-rank-note">' + esc(label) + '共 ' + total + ' 个，展示前 ' + Math.min(total, 10) + ' 名' + (selected.rank > 10 ? '及当前对象（第 ' + selected.rank + ' 名）' : '') + '。</div>' +
+        '<div class="an6-rank-scroll"><table class="an6-rank-table an6-context-table"><thead><tr><th scope="col">排名</th><th scope="col">' + esc(label) + '</th><th scope="col" class="is-right">' + esc(metricLabel) + '</th></tr></thead><tbody>' + body + '</tbody></table></div></div>',
+      onClose() { contextModal = null; }
+    });
+  }
   function toFrameTable(fk) {
     nav({ [FRAME_KEYS[fk].v]: 'table' });
     shell().toast('已切换到本框明细表格', 'info');
@@ -562,16 +699,14 @@
     if (item.id === 'sold.nature' || item.id === 'sold.newNature' || item.id === 'sold.closedNature') return noteBox('部分水价档或趸售标志未提供，相关数据不补 0。');
     return '';
   }
-  function openRanking(fk, rowName) {
-    const a = Ana();
-    if (!a || typeof a.buildRanking !== 'function') { shell().toast('排行计算接口（WBAnalysis.buildRanking）尚未就绪，请稍后重试', 'err'); return; }
-    closeRanking();
-    const c = calc.get(fk) || a.frameResult(fk);
-    if (rankInapplicable(c && c.result)) { toFrameTable(fk); return; }
+  function openRanking(fk) {
+    const c = calc.get(fk);
+    if (c?.item?.type !== 'changeRank') return;
+    closeContext(); closeDetail(); closeRanking();
     const S = window.WBSupplement;
     const fs = readState()[fk];
     ranking = {
-      fk, rowName: rowName || '', direction: 'increase', compare: 'yoy', topN: 10,
+      fk, direction: 'increase', compare: 'yoy', topN: 10,
       models: new Map(), root: null,
       frozen: {
         scopeVersion: E.scopeVersion(),
@@ -582,7 +717,7 @@
     };
     ranking.root = shell().openModal({
       title: '变化对象 · 80/20 水量变化排行',
-      subtitle: (c.item ? c.item.label : fs.item) + ' · ' + (rowName ? '对象：' + rowName : '当前组织范围全部对象'),
+      subtitle: c.item.label + ' · 当前组织范围全部对象',
       icon: 'trend', size: 'lg',
       body: '<div class="an6-rank" id="an6RankBox"></div>',
       onClose() { ranking = null; }
@@ -593,7 +728,7 @@
   function rankModel() {
     const key = ranking.direction + '|' + ranking.compare;
     if (!ranking.models.has(key)) {
-      ranking.models.set(key, Ana().buildRanking(ranking.fk, { direction: ranking.direction, compare: ranking.compare, rowName: ranking.rowName || undefined }));
+      ranking.models.set(key, Ana().buildRanking(ranking.fk, { direction: ranking.direction, compare: ranking.compare }));
     }
     return ranking.models.get(key);
   }
@@ -605,6 +740,7 @@
     const box = ranking.root.el.querySelector('#an6RankBox');
     if (!box) return;
     const m = rankModel();
+    if (!m) { closeRanking(); return; }
     const cov = m.coverage == null ? null : Math.max(0, Math.min(1, m.coverage));
     const covPct = cov == null ? '—' : (cov * 100).toFixed(1) + '%';
     const low = cov != null && cov < 0.8;
@@ -669,7 +805,7 @@
       || (S && typeof S.version === 'function' ? S.version() : null) !== fz.manualVersion
       || filtersKey() !== fz.filtersKey
       || JSON.stringify([fs.group, fs.item, fs.dim]) !== fz.frameKey;
-    if (stale) {
+    if (!m || fs.denied || stale) {
       shell().toast('导出已冻结：身份/范围/筛选/填报版本已变化，请重新打开变化对象弹窗生成', 'err');
       closeRanking();
       return;
@@ -699,7 +835,7 @@
   }
   function openDetail(fk) {
     const a = Ana();
-    closeRanking(); closeDetail();
+    closeContext(); closeRanking(); closeDetail();
     const c = calc.get(fk) || (a && typeof a.frameResult === 'function' ? a.frameResult(fk) : null);
     const result = c && c.result;
     const d = result && result.detail;
@@ -793,7 +929,7 @@
       || (S && typeof S.version === 'function' ? S.version() : null) !== fz.manualVersion
       || filtersKey() !== fz.filtersKey
       || JSON.stringify([fs.group, fs.item, fs.dim]) !== fz.frameKey;
-    if (stale) {
+    if (fs.denied || stale) {
       shell().toast('导出已冻结：身份/范围/筛选/填报版本已变化，请重新打开关联明细弹窗生成', 'err');
       closeDetail();
       return;
@@ -816,13 +952,16 @@
     E.downloadCSV('v6-detail-' + detail.fk, headers, data, meta);
   }
   /* 全球筛选/状态变化 → 旧排行弹窗立即关闭（身份切换另由 WBAccess.onChange 清理） */
-  document.addEventListener('wb:state-change', () => { if (ranking) closeRanking(); if (detail) closeDetail(); });
-  document.addEventListener('wb:filter-change', () => { if (ranking) closeRanking(); if (detail) closeDetail(); });
+  function closeAnalysisModals() { closeContext(); closeRanking(); closeDetail(); }
+  document.addEventListener('wb:state-change', closeAnalysisModals);
+  document.addEventListener('wb:filter-change', closeAnalysisModals);
+  document.addEventListener('wb:analysis-visibility-change', closeAnalysisModals);
+  document.addEventListener('wb:drill-select', ev => { if (ev.detail?.group) activeTool = null; });
   /* 离开 drill（hash 导航到他页）→ 清同页工具临时态、关排行、释放私有图表实例（E.clearCharts 不管 frameCharts）。
      原地工具页签/返回分析走 App.render(false) 不改 hash，不受此钩子影响。 */
   window.addEventListener('hashchange', () => {
     const id = (location.hash || '#/home').replace(/^#\/?/, '').split('?')[0];
-    if (id !== 'drill') { activeTool = null; closeRanking(); closeDetail(); disposeCharts(); }
+    if (id !== 'drill') { activeTool = null; closeAnalysisModals(); disposeCharts(); }
   });
 
   /* ---------- 全局联动：填报写入刷新；身份切换清临时态 ---------- */
@@ -830,8 +969,8 @@
     window.WBSupplement.onChange(() => { if (App() && App().current === 'drill') App().render(false); });
   }
   if (window.WBAccess && typeof window.WBAccess.onChange === 'function') {
-    window.WBAccess.onChange(() => { activeTool = null; lastNoticeSig = ''; closeRanking(); closeDetail(); disposeCharts(); });
+    window.WBAccess.onChange(() => { activeTool = null; compareCollapsed = false; lastNoticeSig = ''; closeAnalysisModals(); disposeCharts(); });
   }
 
-  window.WBAnalysisUI = { readState, render };
+  window.WBAnalysisUI = { readState, render, groupHref, globalParams };
 })();

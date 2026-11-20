@@ -20,7 +20,7 @@ const ROLES=Object.freeze([
 ].map(Object.freeze));
 
 const DEMO_PACKS=Object.freeze({
-  admin:Object.freeze(['account.toggle','rule.write','work.transfer','parameter.write','forecast.factor']),
+  admin:Object.freeze(['account.toggle','rule.write','work.transfer','parameter.write','forecast.factor','analysis.visibility.write']),
   branch:Object.freeze(['work.transfer']),
   station:Object.freeze(['work.transfer']),
   team:Object.freeze(['work.transfer'])

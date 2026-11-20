@@ -16,7 +16,8 @@ const WRITE_ACTIONS={
   'rule.write':{cap:'demo'},
   'work.transfer':{cap:'demo',dual:true},
   'parameter.write':{cap:'demo'},
-  'forecast.factor':{cap:'demo'}
+  'forecast.factor':{cap:'demo'},
+  'analysis.visibility.write':{cap:'demo'}
 };
 const ACTION_LABELS={
   'user.read':'读取用户','account.read':'读取账户','meter.read':'读取水表','alert.read':'读取异常',
@@ -24,7 +25,8 @@ const ACTION_LABELS={
   'account.create':'新增用户基础信息','account.update':'修改用户基础信息',
   ['account.'+'reset']:'重置密码','plan.write':'添加计划',
   'account.toggle':'启停用户（演示）','rule.write':'维护异常规则（演示）','work.transfer':'工单转派（演示）',
-  'parameter.write':'修改计算参数（演示）','forecast.factor':'调整预测因子（演示）'
+  'parameter.write':'修改计算参数（演示）','forecast.factor':'调整预测因子（演示）',
+  'analysis.visibility.write':'分析可见性配置（演示）'
 };
 const ACTION_IDS=Object.keys(READ_ACTIONS).concat(Object.keys(WRITE_ACTIONS));
 
