@@ -1,5 +1,5 @@
 /* 营销一体化 V7 · 指标分析下钻 UI 层（双整框 · 真实组织定位）。
- * 只渲染不聚合：计算全部来自 WBAnalysis（frameResult/chartOption/tableRows/buildRanking/导出）。
+ * 只渲染不聚合：计算全部来自 WBAnalysis（frameResult/chartOption/tableRows/pointDetail/pointDetailKeys/buildRanking/导出）。
  * 状态走 WB.state/URL：group/item/dim/view + group2/item2/dim2/view2 + compare，可前进后退与分享。
  * 公开接口：window.WBAnalysisUI = { readState, render, groupHref }。 */
 (function () {
@@ -323,17 +323,17 @@
     const tool = toolDef ? (toolDef.standalone
       ? '<a class="btn xs" href="' + esc(alertHref()) + '" title="打开独立预警模块（保留当前全局筛选与组织定位）">' + icon('bell') + esc(toolDef.label) + '</a>'
       : '<button type="button" class="btn xs" data-an6-tool="' + esc(g.tool) + '" data-an6-tool-group="' + esc(g.id) + '" title="在本页打开组内工具，返回分析不丢全局筛选">' + icon('sliders') + esc(toolDef.label) + '</button>') : '';
-    /* 源缺/空态帧导出约束：CSV 禁用并明示原因；核心 chartOption 对空态返回 null，PNG 无空态证据可导，同样禁用。正常帧不受影响。 */
+    /* 源缺或空态时禁用对应的下载按钮并说明原因。 */
     const rowCount = Array.isArray(result.rows) ? result.rows.length : 0;
     /* kind:'table' 且无有效 result.chart（同 header PNG 禁用判定）的明细项有 rows 时：本框有效视图强制 table（不改 URL/全局态），可绘图项保留用户原 view。 */
     const tableOnly = isTableOnly(result);
     const view = effectiveView(fs, result);
-    const csvBlocked = !item || item.type === 'missing' || !!result.empty || !rowCount;
-    const csvTitle = !item ? '分析项未注册，无法导出 CSV'
-      : item.type === 'missing' ? '源缺，CSV 不可导出（缺数不按 0）'
-      : result.empty ? '空态，CSV 不可导出：' + result.empty
-      : !rowCount ? '当前范围暂无数据行，CSV 不可导出（缺数不按 0）'
-      : '导出当前表格 CSV';
+    const excelBlocked = !item || item.type === 'missing' || !!result.empty || !rowCount;
+    const excelTitle = !item ? '分析项未注册，无法导出 Excel'
+      : item.type === 'missing' ? '源缺，Excel 不可导出（缺数不按 0）'
+      : result.empty ? '空态，Excel 不可导出：' + result.empty
+      : !rowCount ? '当前范围暂无数据行，Excel 不可导出（缺数不按 0）'
+      : '导出当前表格 Excel';
     const pngBlocked = !rowCount || !result.chart;
     const pngTitle = !rowCount ? '空态无图表，PNG 不可导出' + (result.empty ? '：' + result.empty : '')
       : !result.chart ? '当前分析项无图表，PNG 不可导出'
@@ -343,7 +343,7 @@
       ? '<button type="button" class="btn xs" data-an6-detail="' + fk + '" title="查看关联明细">' + icon('list') + '关联明细</button>' : '';
     const downloads =
       '<button type="button" class="btn xs" data-an6-png="' + fk + '"' + (pngBlocked ? ' disabled' : '') + ' title="' + esc(pngTitle) + '">' + icon('download') + 'PNG</button>' +
-      '<button type="button" class="btn xs" data-an6-csv="' + fk + '"' + (csvBlocked ? ' disabled' : '') + ' title="' + esc(csvTitle) + '">' + icon('download') + 'CSV</button>';
+      '<button type="button" class="btn xs" data-an6-excel="' + fk + '"' + (excelBlocked ? ' disabled' : '') + ' title="' + esc(excelTitle) + '">' + icon('download') + 'Excel</button>';
     const actions =
       (fs.denied ? '' : (item?.type === 'changeRank' ? '<button type="button" class="btn xs" data-an6-rank="' + fk + '" title="查看用户水量变化排行">' + icon('trend') + '变化对象</button>' : '') + detailBtn + (userTool ? '' : tool) + moreActions(fk, downloads + (userTool ? tool : ''))) +
       (removable ? compareActions(false) : '');
@@ -393,16 +393,18 @@
     const c = calc.get(fk);
     const body = (tr.rows || []).map((row, i) => {
       const src = raw[i] || {};
-      const canRank = c && Ana().contextAvailable(c, i);
+      const keys = c && c.item ? (Ana().pointDetailKeys(c, i) || []) : [];
       const cells = headers.map((h, ci) => {
         let v = row[h.key];
         if (ci === 0) {
           const label = v == null ? '—' : String(v);
           if (src.userId || src.accountId) {
             v = '<span class="an6-acct">' + esc(label) + (src.userId ? '<button type="button" class="an6-profile" data-an6-profile="' + esc(src.userId) + '" title="打开用户档案">' + icon('user') + '档案</button>' : '') + '</span>';
-          } else if (canRank) {
-            v = '<button type="button" class="an6-context-link" data-an6-context-row="' + i + '" data-an6-context-frame="' + fk + '" aria-haspopup="dialog" title="查看相关对象排名">' + esc(label) + '</button>';
+          } else if (keys.length) {
+            v = '<button type="button" class="an6-context-link" data-an6-context-row="' + i + '" data-an6-context-frame="' + fk + '" data-an6-context-key="' + esc(keys[0]) + '" aria-haspopup="dialog" title="查看点位明细">' + esc(label) + '</button>';
           } else v = esc(label);
+        } else if (keys.indexOf(h.key) >= 0) {
+          v = '<button type="button" class="an6-metric-link" data-an6-context-row="' + i + '" data-an6-context-frame="' + fk + '" data-an6-context-key="' + esc(h.key) + '" aria-haspopup="dialog" title="查看点位明细">' + esc(v == null ? '—' : String(v)) + '</button>';
         } else v = esc(v == null ? '—' : String(v));
         return '<td class="' + (h.align === 'right' ? 'is-right' : '') + '">' + v + '</td>';
       }).join('');
@@ -472,15 +474,17 @@
       inst.setOption(opt);
       inst.on('click', p => {
         if (!p || frameCharts.get(fk) !== inst || p.componentType !== 'series' || !Number.isInteger(p.dataIndex)) return;
-        if (p.data?.chartAction === 'table') { toFrameTable(fk); return; }
         const cc = calc.get(fk);
-        const row = cc?.result.rows[p.dataIndex];
-        if (!row || p.name !== row.name) return;
+        if (!cc || !cc.item) return;
+        /* 双环分区点优先：detailKey（bigCount/smallCount/bigVol/smallVol）由核心按键映射，不做类别行匹配。 */
+        if (p.data?.detailKey) { openContext(fk, p.dataIndex, p.data.detailKey, true); return; }
         if (cc.item.type === 'changeRank') {
-          if (row.userId) window.WBBusiness.openProfile(row.userId);
+          const row = cc.result.rows[p.dataIndex];
+          if (row && row.userId) window.WBBusiness.openProfile(row.userId);
           return;
         }
         const model = cc.result.chart;
+        if (!model) return;
         const key = p.seriesType === 'pie' ? (model.shareKey || (model.kind === 'pie' && model.series[0]?.key))
           : model.series.find(series => series.name === p.seriesName && (series.type || 'bar') === p.seriesType)?.key;
         if (key) openContext(fk, p.dataIndex, key);
@@ -534,7 +538,7 @@
   });
 
   function onClick(ev) {
-    const t = ev.target.closest('[data-an6-org],[data-an6-more],[data-an6-compare-add],[data-an6-compare-toggle],[data-an6-compare-remove],[data-an6-fill],[data-an6-report-html],[data-an6-report-zip],[data-an6-view],[data-an6-png],[data-an6-csv],[data-an6-profile],[data-an6-tool],[data-an6-back],[data-an6-rank],[data-an6-context-row],[data-an6-rowprofile],[data-an6-detail]');
+    const t = ev.target.closest('[data-an6-org],[data-an6-more],[data-an6-compare-add],[data-an6-compare-toggle],[data-an6-compare-remove],[data-an6-fill],[data-an6-report-html],[data-an6-report-zip],[data-an6-view],[data-an6-png],[data-an6-excel],[data-an6-profile],[data-an6-tool],[data-an6-back],[data-an6-rank],[data-an6-context-row],[data-an6-rowprofile],[data-an6-detail]');
     if (!t) return;
     if (t.disabled) return;
     const open = openMoreTrigger();
@@ -566,9 +570,9 @@
     }
     if (t.dataset.an6View) { const fk = t.dataset.an6View; nav({ [FRAME_KEYS[fk].v]: t.dataset.an6ViewVal }); return; }
     if (t.dataset.an6Png) { Ana().exportFramePng(t.dataset.an6Png); return; }
-    if (t.dataset.an6Csv) { Ana().exportFrameCsv(t.dataset.an6Csv); return; }
+    if (t.dataset.an6Excel) { Ana().exportFrameExcel(t.dataset.an6Excel); return; }
     if (t.dataset.an6Rank) { openRanking(t.dataset.an6Rank); return; }
-    if (t.dataset.an6ContextRow != null) { openContext(t.dataset.an6ContextFrame, Number(t.dataset.an6ContextRow)); return; }
+    if (t.dataset.an6ContextRow != null) { openContext(t.dataset.an6ContextFrame, Number(t.dataset.an6ContextRow), t.dataset.an6ContextKey); return; }
     if (t.dataset.an6Detail) { openDetail(t.dataset.an6Detail); return; }
     if (t.dataset.an6Rowprofile) { window.WBBusiness.openProfile(t.dataset.an6Rowprofile); return; }
     if (t.dataset.an6Profile) { window.WBBusiness.openProfile(t.dataset.an6Profile); return; }
@@ -616,30 +620,111 @@
   }
   let contextModal = null;
   function closeContext() { if (contextModal) contextModal.close(); }
-  function openContext(fk, index, seriesKey) {
+  function pointExportFooter(isTop, count) {
+    if (!count) return '';
+    const button = (range, label, disabled = false) => '<button type="button" class="btn sm" data-an6-point-export="' + range + '"' + (disabled ? ' disabled' : '') + '>' + icon('download') + label + '</button>';
+    const presets = isTop ? button(50, '导出 Top 50', count < 50) + button(100, '导出 Top 100', count < 100) : button('all', '导出全部明细（' + num(count, 0) + ' 条）');
+    return '<div class="an6-rank-export"><span>Excel 导出</span>' + presets + '</div>' + (isTop ?
+      '<form class="an6-rank-custom" data-an6-point-custom-form>' +
+      '<label for="an6PointCustomN">自定义导出户数</label>' +
+      '<input id="an6PointCustomN" class="control" type="number" min="1" max="' + count + '" step="1" required aria-describedby="an6PointCustomLimit">' +
+      '<button type="submit" class="btn sm">' + icon('download') + '导出前 N 户</button>' +
+      '<small id="an6PointCustomLimit">1–' + num(count, 0) + ' 户</small></form>' : '');
+  }
+
+  /* 预览与导出使用同一次点位查询的完整有序明细。 */
+  function openContext(fk, index, seriesKey, isRing = false) {
     const c = calc.get(fk);
-    if (!c) return;
-    const ranking = Ana().contextRanking(c, index, seriesKey);
-    if (!ranking) return;
+    if (!c || !c.item) return;
+    const d = Ana().pointDetail(c, index, seriesKey, isRing);
+    if (!d) return;
     closeRanking(); closeDetail(); closeContext();
-    const { metric, label, rows, total } = ranking;
-    const selected = rows.find(row => row.selected);
-    const metricLabel = metric.label + (metric.unit ? '（' + metric.unit + '）' : '');
-    const body = rows.map(row => '<tr' + (row.selected ? ' class="is-selected"' : '') + '><td>' + row.rank + '</td><td>' + esc(row.name) + (row.selected ? '<span class="an6-rank-tag">当前对象</span>' : '') + '</td><td class="is-right">' + esc(num(row.value, metric.dec)) + '</td></tr>').join('');
-    const source = c.result.sourceLabel || (c.result.manualSource ? '手动填报' : (c.result.synthetic ? '原型模拟数据（非真实接入）' : '演示数据（合成样例）'));
+    const cols = d.columns || [];
+    const rows = d.rows || [];
+    const isTop = d.mode === 'top';
+    const pages = Math.max(1, Math.ceil(rows.length / 10));
+    let page = 0;
+    const source = d.source || c.result.sourceLabel || (c.result.manualSource ? '手动填报' : (c.result.synthetic ? '原型模拟数据（非真实接入）' : '演示数据（合成样例）'));
+    const scope = d.scope || effectiveNode()?.name || '';
+    const period = d.period || c.result.periodLabel;
+    const frozen = {
+      filters: filtersKey(), manual: window.WBSupplement?.version(), policy: window.WBAnalysisAccess.version()
+    };
+    const countUnit = d.countLabel || '个对象';
+    const stats = (d.summary || []).map(s => {
+      const n = num(s.value, s.dec);
+      const text = n === '—' || !s.unit ? n : (s.unit === '%' ? n + '%' : n + ' ' + s.unit);
+      return '<div class="an6-rank-stat"><b>' + esc(text) + '</b><span>' + esc(s.label) + '</span></div>';
+    }).join('');
+    const head = (isTop ? '<th scope="col">排名</th>' : '') + cols.map(col => '<th scope="col"' + (col.dec != null ? ' class="is-right"' : '') + '>' + esc(col.label + (col.unit ? '（' + col.unit + '）' : '')) + '</th>').join('');
+    const pageRows = () => isTop ? rows.slice(0, 10) : rows.slice(page * 10, page * 10 + 10);
+    const bodyHtml = () => pageRows().map((row, i) => '<tr>' + (isTop ? '<td>' + (i + 1) + '</td>' : '') + cols.map(col => {
+      const v = row[col.key];
+      const text = col.dec != null ? num(v, col.dec) : (v == null || v === '' ? '—' : String(v));
+      return '<td' + (col.dec != null ? ' class="is-right"' : '') + '>' + esc(text) + '</td>';
+    }).join('') + '</tr>').join('');
+    const countNote = '共 ' + num(d.total, 0) + ' ' + countUnit + (isTop ? '，展示前 ' + Math.min(rows.length, 10) + ' 名' : '，每页 10 条') + '。';
+    const table = rows.length
+      ? '<div class="an6-rank-scroll"><table class="an6-rank-table an6-point-table"><thead><tr>' + head + '</tr></thead><tbody data-an6-point-body>' + bodyHtml() + '</tbody></table></div>'
+      : '<div class="an6-rank-empty">当前切片下没有明细记录。</div>';
+    const pager = !isTop && rows.length ? '<div class="an6-point-pager"><button type="button" class="btn xs" data-an6-point-prev disabled>上一页</button><span class="an6-point-pageinfo" data-an6-point-info>第 1 / ' + pages + ' 页</span><button type="button" class="btn xs" data-an6-point-next' + (pages <= 1 ? ' disabled' : '') + '>下一页</button></div>' : '';
     contextModal = shell().openModal({
       title: c.item.label,
-      subtitle: metricLabel + '排名 · ' + selected.name,
+      subtitle: [d.point, d.series].filter(Boolean).join(' · '),
       icon: 'trend',
-      body: '<div class="an6-rank"><div class="an6-rank-period"><span>' + esc(effectiveNode()?.name || '') + '</span><span>' + esc(c.result.periodLabel) + '</span><span>' + esc(source) + '</span></div>' +
-        '<div class="an6-rank-note">' + esc(label) + '共 ' + total + ' 个，展示前 ' + Math.min(total, 10) + ' 名' + (selected.rank > 10 ? '及当前对象（第 ' + selected.rank + ' 名）' : '') + '。</div>' +
-        '<div class="an6-rank-scroll"><table class="an6-rank-table an6-context-table"><thead><tr><th scope="col">排名</th><th scope="col">' + esc(label) + '</th><th scope="col" class="is-right">' + esc(metricLabel) + '</th></tr></thead><tbody>' + body + '</tbody></table></div></div>',
+      size: 'lg',
+      body: '<div class="an6-rank an6-point">' +
+        '<div class="an6-rank-period"><span>' + esc(scope) + '</span><span>' + esc(period) + '</span><span>' + esc(source) + '</span></div>' +
+        (stats ? '<div class="an6-rank-stats an6-point-stats">' + stats + '</div>' : '') +
+        '<div class="an6-rank-note">' + esc(countNote) + '</div>' + table + pager +
+        (d.note ? '<div class="an6-rank-note">' + esc(d.note) + '</div>' : '') + pointExportFooter(isTop, rows.length) + '</div>',
       onClose() { contextModal = null; }
     });
-  }
-  function toFrameTable(fk) {
-    nav({ [FRAME_KEYS[fk].v]: 'table' });
-    shell().toast('已切换到本框明细表格', 'info');
+    const modal = contextModal;
+    if (!modal || !rows.length) return;
+    const download = count => {
+      const state = readState();
+      const fs = state[fk];
+      if (contextModal !== modal || calc.get(fk) !== c || E.scopeVersion() !== c.scopeVersion ||
+          frozen.filters !== filtersKey() || frozen.manual !== window.WBSupplement?.version() ||
+          frozen.policy !== window.WBAnalysisAccess.version() || !fs || fs.denied || (fk === 'f2' && !state.compare) ||
+          fs.group !== c.fs.group || fs.item !== c.fs.item || fs.dim !== c.fs.dim) {
+        shell().toast('分析条件已变化，请重新打开明细后导出', 'warning');
+        modal.close();
+        return;
+      }
+      if (!Number.isInteger(count) || count < 1 || count > rows.length) {
+        shell().toast('请输入 1 至 ' + rows.length + ' 的整数户数', 'warning');
+        return;
+      }
+      const headers = (isTop ? ['排名'] : []).concat(cols.map(col => col.label + (col.unit ? '（' + col.unit + '）' : '')),
+        ['分析范围', '分析对象', '指标序列', '数据期间', '查询条件', '数据来源']);
+      const info = [scope, d.point, d.series, period, E.filterLabel(c.filters), source];
+      const data = rows.slice(0, count).map((row, i) => (isTop ? [i + 1] : []).concat(cols.map(col => row[col.key]), info));
+      const meta = E.bindExport(data, d.sourceRows, { scopeVersion: c.scopeVersion, title: c.item.label, sourceLabel: source });
+      const range = isTop ? 'Top ' + count : '全部明细';
+      E.downloadExcel([c.item.label, d.point, d.series, range].filter(Boolean).join('_'), headers, data, meta);
+    };
+    modal.body.querySelectorAll('[data-an6-point-export]').forEach(button => {
+      button.addEventListener('click', () => download(button.dataset.an6PointExport === 'all' ? rows.length : Number(button.dataset.an6PointExport)));
+    });
+    modal.body.querySelector('[data-an6-point-custom-form]')?.addEventListener('submit', ev => {
+      ev.preventDefault();
+      download(ev.currentTarget.querySelector('input').valueAsNumber);
+    });
+    if (isTop) return;
+    const tbody = contextModal.body.querySelector('[data-an6-point-body]');
+    const info = contextModal.body.querySelector('[data-an6-point-info]');
+    const prev = contextModal.body.querySelector('[data-an6-point-prev]');
+    const next = contextModal.body.querySelector('[data-an6-point-next]');
+    const sync = () => {
+      tbody.innerHTML = bodyHtml();
+      info.textContent = '第 ' + (page + 1) + ' / ' + pages + ' 页';
+      prev.disabled = page <= 0;
+      next.disabled = page >= pages - 1;
+    };
+    prev.addEventListener('click', () => { if (page > 0) { page -= 1; sync(); } });
+    next.addEventListener('click', () => { if (page < pages - 1) { page += 1; sync(); } });
   }
   /* kind:'table' 且 rows 非空且无 result.chart（同 PNG 可绘制判定）→ 有效视图 table；rows 0 或有图表不触发，保留原空态/缺数语义与用户 view。仅展示层覆盖，不写 URL/全局状态。 */
   function isTableOnly(result) {
@@ -723,6 +808,11 @@
       onClose() { ranking = null; }
     });
     ranking.root.el.addEventListener('click', onRankClick);
+    ranking.root.el.addEventListener('submit', ev => {
+      if (!ev.target.matches('[data-an6-rank-custom-form]')) return;
+      ev.preventDefault();
+      rankExport('custom');
+    });
     renderRank();
   }
   function rankModel() {
@@ -741,6 +831,7 @@
     if (!box) return;
     const m = rankModel();
     if (!m) { closeRanking(); return; }
+    const customN = box.querySelector('[data-an6-rank-custom-n]')?.value || '';
     const cov = m.coverage == null ? null : Math.max(0, Math.min(1, m.coverage));
     const covPct = cov == null ? '—' : (cov * 100).toFixed(1) + '%';
     const low = cov != null && cov < 0.8;
@@ -779,11 +870,15 @@
       '<div class="an6-rank-stats">' + stats + '</div>' + coverBar + warn + period + table +
       (m.note ? '<div class="an6-rank-note">' + esc(m.note) + '</div>' : '') +
       (m.synthetic ? '<div class="an6-rank-note" style="color:#9A6B15;font-weight:600">' + icon('alert') + ' 数据来源：' + esc(m.sourceLabel || '原型模拟数据（非真实接入）') + '</div>' : '') +
-      '<div class="an6-rank-export"><span>CSV 导出（冻结当前身份/范围/填报版本）</span>' +
+      '<div class="an6-rank-export"><span>Excel 导出</span>' +
         exportBtn('selected', '入选全集（' + m.selectedRows.length + ' 户）', !m.selectedRows.length) +
         exportBtn('top', '当前 Top' + ranking.topN + '（' + shown.length + ' 户）', !shown.length) +
         exportBtn('all', '全方向明细（' + m.rows.length + ' 户）', !m.rows.length) +
-      '</div>';
+      '</div>' + (m.rows.length ? '<form class="an6-rank-custom" data-an6-rank-custom-form>' +
+        '<label for="an6RankCustomN">自定义导出户数</label>' +
+        '<input id="an6RankCustomN" class="control" type="number" step="1" min="1" max="' + m.rows.length + '" required data-an6-rank-custom-n aria-describedby="an6RankCustomLimit" value="' + esc(customN) + '">' +
+        '<button type="submit" class="btn sm" data-an6-rank-export="custom">' + icon('download') + '导出前 N 户</button>' +
+        '<small id="an6RankCustomLimit">1–' + m.rows.length + ' 户</small></form>' : '');
     box.innerHTML = html;
   }
   function onRankClick(ev) {
@@ -792,7 +887,7 @@
     if (t.dataset.an6RankDir) { ranking.direction = t.dataset.an6RankDir; renderRank(); return; }
     if (t.dataset.an6RankCmp) { ranking.compare = t.dataset.an6RankCmp; renderRank(); return; }
     if (t.dataset.an6RankTop) { ranking.topN = Number(t.dataset.an6RankTop) || 10; renderRank(); return; }
-    if (t.dataset.an6RankExport) { rankExport(t.dataset.an6RankExport); return; }
+    if (t.dataset.an6RankExport && t.dataset.an6RankExport !== 'custom') { rankExport(t.dataset.an6RankExport); return; }
     if (t.dataset.an6RankProfile) { window.WBBusiness.openProfile(t.dataset.an6RankProfile); return; }
   }
   function rankExport(range) {
@@ -810,24 +905,31 @@
       closeRanking();
       return;
     }
-    const rows = range === 'selected' ? m.selectedRows : (range === 'top' ? m.rows.slice(0, ranking.topN) : m.rows);
+    const customCount = range === 'custom' ? ranking.root.el.querySelector('[data-an6-rank-custom-n]')?.valueAsNumber : null;
+    if (range === 'custom' && (!Number.isInteger(customCount) || customCount < 1 || customCount > m.rows.length)) {
+      shell().toast('请输入 1 至 ' + m.rows.length + ' 的整数户数', 'warning');
+      return;
+    }
+    const limit = range === 'custom' ? customCount : ranking.topN;
+    const rows = range === 'selected' ? m.selectedRows : (range === 'all' ? m.rows : m.rows.slice(0, limit));
     if (!rows.length) { shell().toast('当前范围没有可导出的行', 'warning'); return; }
-    const rangeLabel = range === 'selected' ? '入选全集' : (range === 'top' ? 'Top' + ranking.topN : '全方向明细');
+    const rangeLabel = range === 'selected' ? '入选全集' : (range === 'all' ? '全方向明细' : '前 ' + rows.length + ' 户');
     const baseLabel = ranking.compare === 'mom' ? '上期水量(m³)' : '上年同期水量(m³)';
     const sourceLabel = m.synthetic ? String(m.sourceLabel || '原型模拟数据（非真实接入）') : '';
     const headers = ['序号', '户号', '用户名称', '所属组织', '本期水量(m³)', baseLabel, '变化量(m³)', '变化率(%)', '是否入选'];
     if (sourceLabel) headers.push('数据来源');
     const data = rows.map((r, i) => {
-      const row = [i + 1, r.accountId, r.name, r.orgLabel || '', r.current, r.previous, r.delta, r.changeRate == null ? '' : r.changeRate, i < m.selectedRows.length ? '是' : '否'];
+      const row = [i + 1, String(r.accountId ?? ''), r.name, r.orgLabel || '', r.current, r.previous, r.delta, r.changeRate, i < m.selectedRows.length ? '是' : '否'];
       if (sourceLabel) row.push(sourceLabel);
       return row;
     });
     const extra = { kind: 'table', title: (m.title || '变化对象排行') + ' · ' + rangeLabel };
     if (sourceLabel) { extra.synthetic = true; extra.sourceLabel = sourceLabel; }
     const meta = E.bindExport(data, m.sourceRows, extra);
-    E.downloadCSV('v6-rank-' + ranking.fk + '-' + ranking.direction + '-' + ranking.compare + '-' + range, headers, data, meta);
+    const fileRange = range === 'custom' ? 'custom-' + customCount : (range === 'top' ? 'top-' + rows.length : range);
+    E.downloadExcel('v7-rank-' + ranking.fk + '-' + ranking.direction + '-' + ranking.compare + '-' + fileRange, headers, data, meta);
   }
-  /* ---------- 关联明细下钻（computeCommunity 考核总表→直供/二次加压）：复用排行弹窗表格样式，冻结当前身份/范围/筛选，独立 CSV 导出 ---------- */
+  /* ---------- 关联明细下钻与 Excel 导出 ---------- */
   let detail = null; // {fk,result,root,frozen}
   function closeDetail() {
     if (detail && detail.root) { try { detail.root.close(); } catch (_) {} }
@@ -905,8 +1007,8 @@
       '<div class="an6-rank-note">' + icon('info') + ' 筛选上下文：' + esc(E.filterLabel(window.WB.state || {})) + (mv != null ? ' · 手填版本 ' + mv : '') + '</div>' +
       '<div class="an6-rank-note">' + icon('info') + ' 本明细为当前汇总块授权关联成员的展开（考核总表 → 直供表 → 二次加压表，按小区连续展示），与汇总同口径、不重复汇总；考核总表为父级计量点，其售水量不计入成员合计，成员水量已计入小区汇总。</div>' +
       '<div class="an6-rank-scroll" tabindex="0" aria-label="关联明细（可滚动）"><table class="an6-rank-table"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div>' +
-      '<div class="an6-rank-export"><span>关联明细 CSV 导出（冻结当前身份/范围/填报版本；汇总 CSV 不受影响）</span>' +
-        '<button type="button" class="btn sm" data-an6-detail-export="all">' + icon('download') + '导出关联明细CSV（' + rows.length + ' 行）</button>' +
+      '<div class="an6-rank-export"><span>关联明细 Excel 导出</span>' +
+        '<button type="button" class="btn sm" data-an6-detail-export="all">' + icon('download') + '导出关联明细（' + rows.length + ' 行）</button>' +
       '</div>';
   }
   function onDetailClick(ev) {
@@ -949,7 +1051,7 @@
     if (sourceLabel) { extra.synthetic = true; extra.sourceLabel = sourceLabel; }
     /* 来源行用 result.sourceRows（授权关联链接+消费事实，均 ownsRow 可授权）；result.prototypeRows 只是数量不是数组，不能作来源行。owns 守卫由 E.bindExport/exportGuard 校验。 */
     const meta = E.bindExport(data, result.sourceRows, extra);
-    E.downloadCSV('v6-detail-' + detail.fk, headers, data, meta);
+    E.downloadExcel('v7-detail-' + detail.fk, headers, data, meta);
   }
   /* 全球筛选/状态变化 → 旧排行弹窗立即关闭（身份切换另由 WBAccess.onChange 清理） */
   function closeAnalysisModals() { closeContext(); closeRanking(); closeDetail(); }

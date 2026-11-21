@@ -255,7 +255,7 @@ const scopeOnlyKeys=['company','org','admin','functional','booklet','nature','in
   const sourceRows=t.sourceRows||null;
   const meta=typeof E.bindExport==='function'?E.bindExport(rows,sourceRows):{scopeVersion:t.scopeVersion,sourceRows,kind:'table'};
   meta.period=WB.state.period;meta.filters=WB.shell.currentFilters();
-  E.downloadCSV(`${module(App.current).name}_${WB.state.month||D.asOf.slice(0,7)}.csv`,t.headers,rows,meta);});
+  E.downloadExcel(`${module(App.current).name}_${WB.state.month||D.asOf.slice(0,7)}.xlsx`,t.headers,rows,meta);});
  App.coverage=()=>({modules:C.modules.length,reports:C.reports.length,charts:E.charts.size,current:App.current,facts:D.facts.length,frozen:D.isSourceFrozen});
  function start(){if(App.started)return;App.started=true;WB.shell.init({modules:C.modules,activeModule:parse().id,onNavigate:App.navigate});
  lastScopeVersion=scopeVersion();

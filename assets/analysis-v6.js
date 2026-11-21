@@ -669,14 +669,16 @@
       { key: 'bigVolShare', label: '大用户水量占比', unit: '%', dec: 2, align: 'right' }
     ];
     base.rows = buckets.map(b => {
-      const big = new Map(), small = new Map(); let bigVol = 0, smallVol = 0;
-      for (const r of b.rows) { const v = r.sold_vol || 0; if (v > 100) { big.set(r.accountId, (big.get(r.accountId) || 0) + v); bigVol += v; } else { small.set(r.accountId, (small.get(r.accountId) || 0) + v); smallVol += v; } }
+      const users = accountSum(b.rows);
+      let bigCount = 0, bigVol = 0, smallVol = 0;
+      for (const v of users.values()) {
+        if (v > 100) { bigCount++; bigVol += v; }
+        else smallVol += v;
+      }
       const tot = bigVol + smallVol;
-      return { name: b.name, nodeId: b.nodeId, bigCount: big.size, bigVol, smallCount: small.size, smallVol, bigVolShare: tot > 0 ? E.round(bigVol / tot * 100, 2) : null, _raw: b.rows };
+      return { name: b.name, nodeId: b.nodeId, bigCount, bigVol, smallCount: users.size - bigCount, smallVol, bigVolShare: tot > 0 ? E.round(bigVol / tot * 100, 2) : null, _raw: b.rows };
     }).sort((a, b) => b.bigVol - a.bigVol);
     base.sourceRows = cf; base.kind = 'bigUserSummary';
-    /* 分区名（＞100m³/≤100m³）不是可排行类别：双环点击切本框表格（chartAction='table'），排行不适用。 */
-    base.rankingApplicable = false;
     base.chart = { kind: 'bar', composition: 'dual-donut', series: [{ key: 'bigVol', name: '＞100m³水量', type: 'bar', yAxis: 0 }, { key: 'smallVol', name: '≤100m³水量', type: 'bar', yAxis: 0 }] };
     base.note = '自然月（' + curMonth + '）重点用户＞100m³ 与 ≤100m³ 户数、水量及占比（月报第十二章）；＞100/≤100 边界以原表记录为准，待裁决。';
     if (!cf.length) base.empty = '当前范围暂无当月用水数据。';
@@ -694,7 +696,7 @@
     const mkBucket = (name, members, nodeId) => {
       const complete = members.every(u => covered.has(u.unified_code));
       const water = complete ? members.reduce((s, u) => s + (waterBy.get(u.unified_code) || 0), 0) : null;
-      return { name, nodeId, count: members.length, water, share: water != null && totalWater > 0 ? E.round(water / totalWater * 100, 2) : null, _raw: members.flatMap(u => rowsBy.get(u.unified_code) || []) };
+      return { name, nodeId, count: members.length, water, share: water != null && totalWater > 0 ? E.round(water / totalWater * 100, 2) : null, _raw: members.flatMap(u => rowsBy.get(u.unified_code) || []), _members: members };
     };
     let buckets;
     if (dimKey === 'children' || !dimKey) {
@@ -900,15 +902,18 @@
   }
   function scopedBills(f) { const ids = nodeIdsOf(effectiveNode()); return scoped('bills').filter(b => ids.has(b.orgNodeId)); }
   function computeBills(item, dimKey, f, base) {
-    const bills = scopedBills(f);
-    const field = item.field === 'received' ? 'received' : 'arrears';
-    const buckets = dimKey === 'children'
-      ? childBuckets(f).map(b => ({ name: b.name, nodeId: b.node.id, rows: bills.filter(x => nodeIdsOf(b.node).has(x.orgNodeId)) }))
-      : groupBy(bills, b => b[dimKey === 'nature' ? 'nature' : 'company']);
-    base.columns = [{ key: 'name', label: DIM_LABELS[dimKey] || '名称' }, { key: 'value', label: field === 'received' ? '实收水费' : '应收账款', unit: '元', dec: 2, align: 'right' }, { key: 'count', label: '笔数', unit: '笔', dec: 0, align: 'right' }];
-    base.rows = buckets.map(b => ({ name: b.name, nodeId: b.nodeId, value: E.round(E.sum(b.rows, field), 2), count: b.rows.length, _raw: b.rows })).sort((a, b) => b.value - a.value);
+    const { billRows, paidBy } = window.WBPointSupplement;
+    const bills = billRows(f);
+    const isReceived = item.id === 'charge.recvNature';
+    const cutoff = f.month || f.end || E.periods(f).at(-1);
+    const valueOf = isReceived ? r => paidBy(r, cutoff) : r => r.amount;
+    const label = isReceived ? '实收水费' : '应收账款';
+    const buckets = dimKey === 'children' ? protoChildBuckets(bills) : groupBy(bills, b => b.nature);
+    base.columns = [{ key: 'name', label: DIM_LABELS[dimKey] || '名称' }, { key: 'value', label, unit: '元', dec: 2, align: 'right' }, { key: 'count', label: '笔数', unit: '笔', dec: 0, align: 'right' }];
+    base.rows = buckets.filter(b => b.rows.length).map(b => ({ name: b.name, nodeId: b.nodeId, value: b.rows.reduce((total, r) => total + Math.round(valueOf(r) * 100), 0) / 100, count: b.rows.length, _raw: b.rows })).sort((a, b) => b.value - a.value);
     base.sourceRows = bills;
-    base.chart = { kind: 'bar', series: [{ key: 'value', name: field === 'received' ? '实收水费' : '应收账款', type: 'bar', yAxis: 0 }] };
+    base.chart = { kind: 'bar', series: [{ key: 'value', name: label, type: 'bar', yAxis: 0 }] };
+    base.note = isReceived ? '按开账年月选择账单，实收观察截至 ' + cutoff + ' 月末。' : '按开账年月选择账单，应收按账单本金统计。';
     if (!base.rows.length) base.empty = '当前范围暂无账单数据。';
     return base;
   }
@@ -918,7 +923,7 @@
     const um = D().userIndex;
     base.rows = bills.map(b => { const u = um.get(b.userId) || {}; return { period: b.billingMonth || b.period, name: u.name || b.userId, nature: b.nature, org: b.org, amount: b.amount, received: b.received, arrears: b.arrears, _raw: [b] }; });
     base.sourceRows = bills;
-    base.note = '共 ' + bills.length + ' 笔欠费，模型保留全集（界面按 TopN 渲染，导出为完整明细）；可按当前周期导出CSV。';
+    base.note = '共 ' + bills.length + ' 笔欠费，可按当前周期导出完整 Excel 明细。';
     if (!bills.length) base.empty = '当前范围暂无欠费明细。';
     return base;
   }
@@ -944,7 +949,7 @@
     return { columns: [{ key: 'name', label }, { key: 'count', label: '数量', unit: unit || '台', dec: 0, align: 'right' }], rows: out, chart: { kind: 'bar', series: [{ key: 'count', name: '数量', type: 'bar' }] }, sourceRows: rows };
   }
   function computeMeterInfo(item, dimKey, f, base) {
-    const rows = nodeRows('meterInventory');
+    const rows = window.WBPointSupplement.records('meterInventory', f);
     if (!rows.length) { base.empty = '当前范围暂无水表台账数据。'; return base; }
     const keyFn = dimKey === 'children' ? (r => { const n = Org().get(r.orgNodeId); return n ? n.name : '未提供'; })
       : dimKey === 'installYear' ? (r => (r.installDate || '').slice(0, 4) || '未提供')
@@ -955,7 +960,7 @@
     return base;
   }
   function computeMeterCategory(item, f, base) {
-    const rows = nodeRows('meterInventory');
+    const rows = window.WBPointSupplement.records('meterInventory', f);
     if (!rows.length) { base.empty = '当前范围暂无水表台账数据。'; return base; }
     Object.assign(base, countTable(rows, r => r.meterType || '未提供', '水表类别'));
     return base;
@@ -989,7 +994,7 @@
   function ledgerRowOf(r, idx) { return (r.userId != null && idx.byUser.get(r.userId)) || (r.newMeter && idx.byMeter.get(r.newMeter)) || (r.oldMeter && idx.byMeter.get(r.oldMeter)) || null; }
   function computeMeterSwapCount(item, dimKey, f, base) {
     const periods = new Set(E.periods(f));
-    const rows = nodeRows('meterEvents').filter(r => r.type === item.swap && periods.has(r.period));
+    const rows = window.WBPointSupplement.records('meterEvents', f).filter(r => r.type === item.swap && periods.has(f.caliber === '财务自然月' ? String(r.date || '').slice(0, 7) : r.period));
     if (!rows.length) { base.empty = '当前范围/周期暂无' + item.swap + '记录。'; return base; }
     const idx = ledgerIndex();
     const keyFn = dimKey === 'children' ? (r => { const n = Org().get(r.orgNodeId); return n ? n.name : '未提供'; })
@@ -1016,7 +1021,7 @@
     return base;
   }
   function computeMeterOnline(item, dimKey, f, base) {
-    const rows = nodeRows('remoteReadings');
+    const rows = window.WBPointSupplement.records('remoteReadings', f);
     if (!rows.length) { base.empty = '当前范围暂无远传水表通讯数据。'; return base; }
     const ps = E.periods(f);
     const month = ps[ps.length - 1] || f.month || '2026-10';
@@ -1027,7 +1032,7 @@
     }
     const idx = ledgerIndex();
     const byUser = new Map();
-    rows.forEach(r => { const cur = byUser.get(r.userId); if (!cur || (r.lastCommunication || '') > (cur.lastCommunication || '')) byUser.set(r.userId, r); });
+    rows.forEach(r => { if (String(r.date || '').slice(0, 7) !== snapMonth) return; const cur = byUser.get(r.userId); if (!cur || (r.lastCommunication || '') > (cur.lastCommunication || '')) byUser.set(r.userId, r); });
     const meters = Array.from(byUser.values());
     const isOnline = r => String(r.lastCommunication || '').slice(0, 7) === month;
     const keyFn = dimKey === 'children' ? (r => { const n = Org().get(r.orgNodeId); return n ? n.name : '未提供'; })
@@ -1037,7 +1042,8 @@
     base.columns = [{ key: 'name', label: DIM_LABELS[dimKey] || '口径' }, { key: 'total', label: '远传表数', dec: 0, align: 'right' }, { key: 'online', label: '在线', dec: 0, align: 'right' }, { key: 'offline', label: '离线', dec: 0, align: 'right' }, { key: 'rate', label: '在线率', unit: '%', dec: 2, align: 'right' }];
     base.rows = buckets.map(b => { const on = b.rows.filter(isOnline).length; return { name: b.name, total: b.rows.length, online: on, offline: b.rows.length - on, rate: b.rows.length ? E.round(on / b.rows.length * 100, 2) : null, _raw: b.rows }; }).sort((a, b) => b.total - a.total);
     base.chart = { kind: 'bar', series: [{ key: 'rate', name: '在线率', type: 'bar' }] };
-    base.sourceRows = meters.filter(r => !isOnline(r));
+    base.sourceRows = meters;
+    base.snapshotMonth = month;
     base.note = (base.note ? base.note + ' ' : '') + '在线=最近通讯时间落在快照月（' + month + '）；通讯源为当前快照（' + (snapMonth || month) + '，按日采集），无历史月在线状态，历史期间缺数不推定；离线明细可导出。';
     return base;
   }
@@ -1176,19 +1182,25 @@
     return base;
   }
   function computeReadRate(item, dimKey, f, base, kind) {
-    const periods = new Set(E.periods(f));
+    const { readTasks, taskBuckets } = window.WBPointSupplement;
     const natural = f.caliber === '财务自然月';
-    const monthOf = r => natural ? String(r.dueDate || '').slice(0, 7) : (r.period || String(r.dueDate || '').slice(0, 7));
-    const tasks = nodeRows('readTasks').filter(r => { const m = monthOf(r); return !!m && periods.has(m); });
-    const buckets = dimKey === 'line' ? groupBy(tasks, r => r.line || '未提供') : groupBy(tasks, r => { const n = Org().get(r.orgNodeId); return n ? n.name : '未提供'; });
+    const tasks = readTasks(f);
+    const buckets = taskBuckets(tasks, dimKey);
     const num = r => kind === 'read' ? (r.status === '已抄' ? 1 : 0) : kind === 'arrival' ? (r.arrived ? 1 : 0) : (r.estimated || r.status === '估抄' ? 1 : 0);
     const numLabel = kind === 'read' ? '抄见数' : kind === 'arrival' ? '到位数' : '估抄数';
     const rateLabel = kind === 'read' ? '抄见率' : kind === 'arrival' ? '到位率' : '估抄率';
     base.columns = [{ key: 'name', label: dimKey === 'line' ? '线路' : '节点' }, { key: 'total', label: '应抄数', dec: 0, align: 'right' }, { key: 'num', label: numLabel, dec: 0, align: 'right' }, { key: 'rate', label: rateLabel, unit: '%', dec: 2, align: 'right' }];
-    base.rows = buckets.map(b => { const n = b.rows.reduce((s, r) => s + num(r), 0); return { name: b.name, total: b.rows.length, num: n, rate: b.rows.length ? E.round(n / b.rows.length * 100, 2) : null, _raw: b.rows }; }).sort((a, b) => (b.rate || 0) - (a.rate || 0));
+    const estimate = kind === 'estimate';
+    if (estimate) base.columns.push({ key: 'unread', label: '未抄见数', dec: 0, align: 'right' });
+    base.rows = buckets.map(b => {
+      const n = b.rows.reduce((sum, r) => sum + num(r), 0);
+      const row = { name: b.name, nodeId: b.nodeId, total: b.rows.length, num: n, rate: b.rows.length ? E.round(n / b.rows.length * 100, 2) : null, _raw: b.rows };
+      if (estimate) row.unread = b.rows.filter(r => r.status !== '已抄').length;
+      return row;
+    }).sort((a, b) => (b.rate || 0) - (a.rate || 0));
     base.chart = { kind: 'bar', series: [{ key: 'rate', name: rateLabel, type: 'bar' }] };
-    base.sourceRows = kind === 'estimate' ? tasks.filter(r => !(r.status === '已抄')) : tasks;
-    base.note = (base.note ? base.note + ' ' : '') + (natural ? '任务按应抄日期（dueDate）自然月归属；' : '任务按业务账期（period，缺则应抄日期）归属；') + '未抄任务计入应抄数分母。' + (kind === 'estimate' ? '未抄见水表明细可导出。' : '');
+    base.sourceRows = tasks;
+    base.note = (base.note ? base.note + ' ' : '') + (natural ? '任务按应抄日期归入自然月。' : '任务按业务账期归属，缺账期时使用应抄日期。') + '未完成任务计入应抄数。';
     if (!tasks.length) base.empty = '当前范围/周期暂无抄表任务数据。';
     return base;
   }
@@ -1689,14 +1701,14 @@
   }
   /* ---------- 远传离线水表明细（r44，与通讯在线率同口径） ---------- */
   function computeOfflineDetail(item, f, base) {
-    const rows = nodeRows('remoteReadings');
+    const rows = window.WBPointSupplement.records('remoteReadings', f);
     const month = E.periods(f).slice(-1)[0] || f.month || '2026-10';
     const snapMonth = rows.reduce((m, r) => { const d = (r.date || '').slice(0, 7); return d > m ? d : m; }, '');
     base.kind = 'offlineDetail';
     base.columns = [{ key: 'name', label: '用户' }, { key: 'meterId', label: '水表' }, { key: 'manufacturer', label: '厂家' }, { key: 'caliber', label: '口径' }, { key: 'lastCommunication', label: '最近通讯时间' }, { key: 'org', label: '组织' }];
     if (!rows.length || snapMonth !== month) { base.empty = '远传通讯快照（' + (snapMonth || '无') + '）与所选月份（' + month + '）不一致或缺数，离线明细不推定。'; base.rows = []; return base; }
     const byUser = new Map();
-    rows.forEach(r => { const cur = byUser.get(r.userId); if (!cur || (r.lastCommunication || '') > (cur.lastCommunication || '')) byUser.set(r.userId, r); });
+    rows.forEach(r => { if (String(r.date || '').slice(0, 7) !== snapMonth) return; const cur = byUser.get(r.userId); if (!cur || (r.lastCommunication || '') > (cur.lastCommunication || '')) byUser.set(r.userId, r); });
     const idx = ledgerIndex(); const ui = D().userIndex; const offline = [];
     byUser.forEach(r => { if ((r.lastCommunication || '').slice(0, 7) !== month) offline.push(r); });
     base.rows = offline.map(r => { const u = ui.get(r.userId) || {}; const led = ledgerRowOf(r, idx) || {}; return { name: u.name || r.userId, meterId: led.meterId || '—', manufacturer: led.manufacturer || '未提供', caliber: led.caliber || u.caliber || '未提供', lastCommunication: r.lastCommunication || '—', org: u.org || '', _raw: [r] }; });
@@ -1892,15 +1904,15 @@
     const yAxes = units.map((u, i) => i === 0 ? { type: 'value', name: u, gridIndex: 0 } : { type: 'value', name: u, gridIndex: 0, position: 'right', offset: (i - 1) * 56 });
     return { color: E.colors, title: titles, legend: legends, grid: [{ left: 12, right: donutW + (units.length > 1 ? 56 : 12), top: top + (barLegend ? 56 : 34), bottom: cats.length > 6 ? 56 : 36, containLabel: true }], tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } }, xAxis: [{ type: 'category', gridIndex: 0, data: cats, axisLabel: { interval: cats.length > 18 ? 'auto' : 0, rotate: cats.length > 6 ? 30 : 0, fontSize: 11 } }], yAxis: yAxes, series };
   }
-  /* dual-donut：重点用户户数占比与水量占比两个真实分母环（Σ户数 / Σ水量各自合计）；分区名非类别，点击切表格。 */
+  /* 重点用户户数和水量分别使用各自的分母与扇区键。 */
   function dualDonutOption(result, W, H, top) {
     const rows = result.rows;
     const totalOf = k => { let s = 0; for (const r of rows) { const v = r[k]; if (v == null || !isFinite(v) || v < 0) return null; s += v; } return s; };
     const panels = [];
     const cb = totalOf('bigCount'); const cs = totalOf('smallCount');
-    if (cb != null && cs != null && cb + cs > 0) panels.push({ title: '户数占比', unit: '户', dec: 0, big: cb, small: cs });
+    if (cb != null && cs != null && cb + cs > 0) panels.push({ title: '户数占比', unit: '户', dec: 0, big: cb, small: cs, bigKey: 'bigCount', smallKey: 'smallCount' });
     const vb = totalOf('bigVol'); const vs = totalOf('smallVol');
-    if (vb != null && vs != null && vb + vs > 0) panels.push({ title: '水量占比', unit: 'm³', dec: 0, big: vb, small: vs });
+    if (vb != null && vs != null && vb + vs > 0) panels.push({ title: '水量占比', unit: 'm³', dec: 0, big: vb, small: vs, bigKey: 'bigVol', smallKey: 'smallVol' });
     if (!panels.length) return null;
     const n = panels.length;
     const cy = top + Math.round((H - top) * 0.58);
@@ -1909,7 +1921,7 @@
     panels.forEach((p, i) => {
       const cx = Math.round(W * (i + 0.5) / n);
       titles.push(panelTitle(top, p.title, cx, 'center', '合计 ' + fmtVal(p.big + p.small, p.dec) + ' ' + p.unit));
-      series.push({ name: p.title, type: 'pie', chartAction: 'table', radius: [Math.round(radius * 0.58), radius], center: [cx, cy], itemStyle: pieDepth(), data: [pieDatum('＞100m³', p.big, 0, { chartAction: 'table' }), pieDatum('≤100m³', p.small, 1, { chartAction: 'table' })], label: { formatter: '{d}%', fontSize: 11, color: '#43566A' }, labelLine: { length: 10, length2: 8 }, emphasis: { scale: true }, tooltip: { trigger: 'item', formatter: pieTip(p) } });
+      series.push({ name: p.title, type: 'pie', radius: [Math.round(radius * 0.58), radius], center: [cx, cy], itemStyle: pieDepth(), data: [pieDatum('＞100m³', p.big, 0, { detailKey: p.bigKey }), pieDatum('≤100m³', p.small, 1, { detailKey: p.smallKey })], label: { formatter: '{d}%', fontSize: 11, color: '#43566A' }, labelLine: { length: 10, length2: 8 }, emphasis: { scale: true }, tooltip: { trigger: 'item', formatter: pieTip(p) } });
     });
     return { color: E.colors, title: titles, legend: [{ top: top + 34, left: 'center', data: ['＞100m³', '≤100m³'] }], tooltip: { trigger: 'item' }, series };
   }
@@ -1996,47 +2008,149 @@
     return peerChecks.get(item.id);
   }
 
-  const categoryRanks = new WeakMap();
-  function rankedCategories(c, seriesKey) {
-    const { item, result } = c;
-    if (!item || result.empty) return null;
-    const primary = defaultCategoryMetric(item);
-    if (!primary) return null;
-    const key = seriesKey ?? primary;
-    const chart = result.chart;
-    if (key !== primary && (!chart || !chart.series.some(series => series.key === key))) return null;
-    if (item.metrics.includes('loss_rate') && !result.rows.some(row => Number.isFinite(row.loss_rate))) return null;
-    const metric = result.columns.find(column => column.key === key);
-    const category = result.columns.find(column => column.key === 'name');
-    if (!metric || !category) return null;
-    let byKey = categoryRanks.get(result);
-    if (!byKey) { byKey = new Map(); categoryRanks.set(result, byKey); }
-    if (byKey.has(key)) return byKey.get(key);
-    const names = new Map();
-    result.rows.forEach(row => names.set(String(row.name), (names.get(String(row.name)) || 0) + 1));
-    const ranked = [];
-    result.rows.forEach((row, index) => {
-      if (categoryRow(row, item) && names.get(String(row.name)) === 1 && Number.isFinite(row[key])) ranked.push({ index, name: row.name, value: row[key] });
+  const RING_KEYS = new Set(['bigCount', 'smallCount', 'bigVol', 'smallVol']);
+  const REGISTER_KEYS = new Set(['registered_count', 'new_count', 'closed_count']);
+  const SOURCE_WATER_TYPES = new Set(['agg', 'total', 'trend', 'adminWater', 'scale', 'policyIndustry']);
+  const compareAccount = (a, b) => String(a.account).localeCompare(String(b.account));
+  const pointColumn = (key, label, unit, dec) => ({ key, label, unit, dec });
+  const pointStat = (label, value, unit, dec = 0) => ({ label, value, unit, dec });
+  const percent = (n, d) => d > 0 ? n / d * 100 : null;
+
+  function pointAllowed(c) {
+    return c?.item && c.fs && !c.fs.denied && !c.result.empty && !c.result.denied &&
+      c.scopeVersion === A().current().scopeVersion && visItem(c.fs.group, c.item.id, c.filters);
+  }
+  function pointDetailKeys(c, index) {
+    if (!pointAllowed(c)) return [];
+    const row = c.result.rows[index];
+    if (!row) return [];
+    const { item } = c;
+    const keys = c.result.columns.map(col => col.key).filter(key => Number.isFinite(row[key]));
+    if (item.type === 'syncYear') return keys.filter(key => key === 'monthSold' || key === 'cumSold');
+    if (item.type === 'bigUserSummary') return row._raw.length ? keys.filter(key => RING_KEYS.has(key)) : [];
+    if (item.type === 'newCohort') return keys.filter(key => key === 'count' ? row._members?.length : (key === 'water' || key === 'share') && row._raw.length);
+    if (item.type === 'closedCohort') return row._raw.length && Number.isFinite(row.count) ? ['count'] : [];
+    const enabled = keys.filter(key => {
+      if (REGISTER_KEYS.has(key)) return row._raw?.length || item.type === 'trend';
+      if (key === 'prev_sold') return item.type === 'agg' || item.type === 'adminWater';
+      if (key === 'sold_vol') return SOURCE_WATER_TYPES.has(item.type) && (row._raw?.length || item.type === 'trend');
+      return key === 'share' && (Number.isFinite(row.registered_count) || (Number.isFinite(row.sold_vol) && SOURCE_WATER_TYPES.has(item.type))) && row._raw?.length;
     });
-    ranked.sort((a, b) => b.value - a.value || a.index - b.index);
-    const index = new Map(ranked.map((row, i) => [row.index, i]));
-    const model = ranked.length >= 2 ? { label: category.label === '下级横评' ? '组织' : category.label, metric, ranked, index } : null;
-    byKey.set(key, model);
-    return model;
+    const extras = window.WBPointSupplement.keys(c, index).filter(key => keys.includes(key));
+    return [...new Set(enabled.concat(extras))];
   }
-  function contextAvailable(c, rowIndex) {
-    return rankedCategories(c)?.index.has(rowIndex) || false;
+
+  function pointModel(c, row, key, period) {
+    const series = c.result.chart?.series.find(s => s.key === key)?.name || c.result.columns.find(col => col.key === key)?.label;
+    return { point: row.name, series, period, scope: row.nodeId ? Org().pathNames(row.nodeId).join(' / ') : undefined };
   }
-  function contextRanking(c, rowIndex, seriesKey) {
-    const m = rankedCategories(c, seriesKey);
-    const selected = m?.index.get(rowIndex);
-    if (selected == null) return null;
-    const rows = m.ranked.slice(0, 10).map((row, i) => ({ rank: i + 1, name: row.name, value: row.value, selected: i === selected }));
-    if (selected >= 10) {
-      const row = m.ranked[selected];
-      rows.push({ rank: selected + 1, name: row.name, value: row.value, selected: true });
+  function pointWindow(f, months) {
+    return E.periodLabel({ ...f, period: months.length === 1 ? '当月' : '自定义', start: months[0], end: months.at(-1), month: months.at(-1) });
+  }
+  function pointCoverage(raw, f, periods) {
+    const seen = new Set(raw.map(r => f.caliber === '财务自然月' ? r.naturalMonth : r.period));
+    const missing = periods.filter(p => !seen.has(p));
+    return missing.length ? '无匹配结算记录的月份：' + missing.join('、') + '。' : '';
+  }
+  function accountLabel(row) {
+    const u = D().userIndex.get(Number(row.seriesKey));
+    return u && A().ownsRow(u) ? u.name : row.accountId;
+  }
+  function waterAccounts(raw) {
+    const totals = accountSum(raw);
+    return [...accountMeta(raw)].map(([account, r]) => ({ account, name: accountLabel(r), org: r.org, water: totals.get(account) }));
+  }
+  function waterPoint(c, row, key, f) {
+    let months = E.periods(f), whole, raw;
+    if (c.item.type === 'syncYear') {
+      const end = row.year + '-' + (f.month || f.end).slice(5, 7);
+      months = key === 'monthSold' ? [end] : E.periods({ ...f, period: '年内累计', month: end, end });
+      whole = raw = rangeFacts(f, months);
+    } else if (c.item.type === 'trend') {
+      months = months.filter(p => p.startsWith(row.name));
+      whole = raw = rangeFacts(f, months);
+    } else if (key === 'prev_sold') {
+      months = months.map(p => shiftYear(p, -1));
+      whole = rangeFacts(f, months);
+      raw = dimBuckets(f, c.fs.dim, whole).find(b => row.nodeId ? b.nodeId === row.nodeId : b.name === row.name)?.rows;
+    } else {
+      raw = row._raw;
+      whole = ['scale', 'policyIndustry', 'newCohort'].includes(c.item.type) ? c.result.sourceRows.filter(r => Number.isFinite(r.sold_vol) && r.accountId != null && months.includes(f.caliber === '财务自然月' ? r.naturalMonth : r.period)) : facts(f);
     }
-    return { label: m.label, metric: m.metric, rows, total: m.ranked.length };
+    if (!raw?.length || !months.length || !raw.every(r => A().ownsRow(r))) return null;
+    const ranked = waterAccounts(raw).sort((a, b) => b.water - a.water || compareAccount(a, b));
+    const slice = ranked.reduce((n, r) => n + r.water, 0);
+    const total = raw === whole ? slice : E.sum(whole, 'sold_vol');
+    const isSlice = raw !== whole && (slice !== total || c.result.rows.length > 1);
+    for (const r of ranked) {
+      r.share = percent(r.water, slice);
+      if (isSlice) r.scopeShare = percent(r.water, total);
+    }
+    const columns = [pointColumn('account', '户号'), pointColumn('name', '用户名称'), pointColumn('org', '所属组织'), pointColumn('water', '售水量', 'm³', 0), pointColumn('share', isSlice ? '占分类售水量' : '占范围售水量', '%', 4)];
+    if (isSlice) columns.push(pointColumn('scopeShare', '占当前范围售水量', '%', 4));
+    const topWater = ranked.slice(0, 10).reduce((n, r) => n + r.water, 0);
+    const summary = [pointStat(isSlice ? '分类售水量' : '范围售水量', slice, 'm³'), pointStat('前 10 户占比', percent(topWater, slice), '%', 4)];
+    if (isSlice) summary.push(pointStat('当前范围售水量', total, 'm³'));
+    return { ...pointModel(c, row, key, pointWindow(f, months)), columns, rows: ranked, sourceRows: raw, summary, total: ranked.length, countLabel: '户', mode: 'top', note: pointCoverage(whole, f, months) };
+  }
+
+  function registerPoint(c, row, key, f) {
+    const months = E.periods(f).filter(p => c.item.type !== 'trend' || p.startsWith(row.name));
+    if (!months.length) return null;
+    const cohort = c.item.type === 'newCohort' || c.item.type === 'closedCohort';
+    const raw = c.item.type === 'newCohort' ? row._members : c.item.type === 'trend' ? rangeFacts(f, months) : row._raw;
+    if (!raw?.length || !raw.every(r => A().ownsRow(r))) return null;
+    const snapshot = key === 'registered_count';
+    const closed = key === 'closed_count' || c.item.type === 'closedCohort';
+    const dateKey = closed ? 'deregisterDate' : 'regDate';
+    const coverage = new Set(raw.map(r => r.naturalMonth || r.period));
+    let rows;
+    if (snapshot) {
+      rows = E.snapshot(raw).filter(r => r.registered_count > 0).map(r => ({ account: r.accountId, name: accountLabel(r), org: r.org, date: r.period }));
+      rows.sort(compareAccount);
+    } else {
+      const records = cohort ? raw : [...accountMeta(raw).values()].map(r => D().userIndex.get(Number(r.seriesKey)));
+      rows = records.filter(u => u && A().ownsRow(u) && (cohort || coverage.has(u[dateKey]?.slice(0, 7))) && (!closed || u.deregisterDate >= u.regDate)).map(u => ({ account: u.unified_code, name: u.name, org: u.org, date: u[dateKey] }));
+      rows.sort((a, b) => b.date.localeCompare(a.date) || compareAccount(a, b));
+    }
+    const label = snapshot ? '注册用户数' : closed ? '注销户数' : '新增户数';
+    const columns = [pointColumn('account', '户号'), pointColumn('name', '用户名称'), pointColumn('org', '所属组织'), pointColumn('date', snapshot ? '末条结算账期' : closed ? '注销日期' : '立户日期')];
+    const summary = [pointStat(label, row[key], '户')];
+    const note = snapshot ? '截至所选期间，使用每户末条可用结算事实。' + pointCoverage(raw, f, months) : '按实际' + (closed ? '注销' : '立户') + '日期倒序。';
+    return { ...pointModel(c, row, key, pointWindow(f, months)), columns, rows, sourceRows: raw, summary, total: rows.length, countLabel: '户', mode: 'list', note };
+  }
+
+  function ringPoint(c, row, key, isRing) {
+    const raw = isRing ? c.result.sourceRows : row._raw;
+    if (!raw?.length || !raw.every(r => A().ownsRow(r))) return null;
+    const accounts = waterAccounts(raw);
+    const big = key.startsWith('big'), count = key.endsWith('Count');
+    const rows = accounts.filter(r => (r.water > 100) === big);
+    const group = big ? '＞100m³' : '≤100m³';
+    const value = count ? rows.length : rows.reduce((n, r) => n + r.water, 0);
+    const whole = count ? accounts.length : accounts.reduce((n, r) => n + r.water, 0);
+    rows.sort(count ? compareAccount : (a, b) => b.water - a.water || compareAccount(a, b));
+    const model = pointModel(c, row || { name: group }, key, pointWindow(c.filters, [c.filters.month || c.filters.end]));
+    const columns = [pointColumn('account', '户号'), pointColumn('name', '用户名称'), pointColumn('org', '所属组织'), pointColumn('water', '售水量', 'm³', 0)];
+    const unit = count ? '户' : 'm³';
+    const summary = [pointStat(group + (count ? '户数' : '水量'), value, unit), pointStat(count ? '全部户数' : '全部水量', whole, unit), pointStat('占比', percent(value, whole), '%', 4)];
+    return { ...model, series: group + (count ? '户数名册' : '水量排行'), columns, rows, sourceRows: raw, summary, total: rows.length, countLabel: '户', mode: count ? 'list' : 'top' };
+  }
+
+  function pointDetail(c, index, seriesKey, isRing = false) {
+    if (!pointAllowed(c) || !Number.isInteger(index)) return null;
+    if (isRing) return c.item.type === 'bigUserSummary' && RING_KEYS.has(seriesKey) ? ringPoint(c, null, seriesKey, true) : null;
+    const keys = pointDetailKeys(c, index);
+    const key = seriesKey ?? keys[0];
+    if (!keys.includes(key)) return null;
+    const row = c.result.rows[index];
+    const f = effectiveF(c.item, c.filters);
+    if (c.item.type === 'bigUserSummary') return ringPoint(c, row, key, false);
+    if (REGISTER_KEYS.has(key)) return registerPoint(c, row, key, f);
+    if (key === 'count' && ['newCohort', 'closedCohort'].includes(c.item.type)) return registerPoint(c, row, key, f);
+    if (key === 'share' && Number.isFinite(row.registered_count) && c.item.type !== 'adminWater') return registerPoint(c, row, 'registered_count', f);
+    if (['sold_vol', 'prev_sold', 'monthSold', 'cumSold', 'water', 'share'].includes(key)) return waterPoint(c, row, key, f);
+    return window.WBPointSupplement.detail(c, index, key, f);
   }
 
   function frameResult(fk) {
@@ -2056,7 +2170,7 @@
     if (fs.dim === 'children' && !peer) {
       result = { ...result, columns: result.columns.map(col => col.label === '下级横评' ? { ...col, label: '组织' } : col) };
     }
-    return { result, item, fs, peer };
+    return { result, item, fs, peer, filters: f, scopeVersion: A().current().scopeVersion };
   }
   function manualVersionNow() {
     const S = window.WBSupplement;
@@ -2078,29 +2192,36 @@
     if (policyVersion() !== lock.policyVersion) return '可见性策略已变更';
     return '';
   }
-  function exportFrameCsv(fk) {
+  function exportFrameExcel(fk) {
     const key = fk || 'f1';
     if (!validFrameKey(key)) { shell().toast('分析框不存在，无法导出', 'warn'); return; }
     const st = readState();
     if (key === 'f2' && !st.compare) { shell().toast('对比分析框未启用，无法导出', 'warn'); return; }
     const { result, item, fs } = frameResult(fk);
     if (!item) { shell().toast('当前分析项缺失或不可见，无法导出', 'warn'); return; }
+    if (item.type === 'missing' || result.empty || !result.rows?.length) { shell().toast('当前范围没有可导出的数据', 'warning'); return; }
     const pv = policyVersion();
     const f = effectiveF(item, filters());
     const mv = manualVersionNow();
-    const { headers, rows, totals } = tableRows(result);
+    const columns = result.columns || [];
     const filterText = E.filterLabel(f);
     const manualTag = frameManualTag(result, mv);
     const synthetic = !!result.synthetic;
     const sourceTag = result.sourceLabel || '原型模拟数据（非真实接入）';
-    const headerLabels = headers.map(h => h.label).concat(['查询条件', '手动来源']).concat(synthetic ? ['数据来源'] : []);
-    const dataRows = rows.map(r => headers.map(h => r[h.key]).concat([filterText, manualTag]).concat(synthetic ? [sourceTag] : []));
-    const data = totals ? dataRows.concat([totals.concat([filterText, manualTag]).concat(synthetic ? [sourceTag] : [])]) : dataRows;
+    const extraHeaders = ['查询条件', '手动来源'];
+    const extraCells = [filterText, manualTag];
+    if (synthetic) { extraHeaders.push('数据来源'); extraCells.push(sourceTag); }
+    const headerLabels = columns.map(c => c.label + (c.unit ? '（' + c.unit + '）' : '')).concat(extraHeaders);
+    const data = result.rows.map(r => columns.map(c => r[c.key]).concat(extraCells));
+    if (result.totals && columns.some(c => METRICS[c.key])) {
+      const totals = columns.map((c, i) => i === 0 ? '合计' : METRICS[c.key]?.get(result.totals));
+      data.push(totals.concat(extraCells));
+    }
     const sourceRows = result.sourceRows && result.sourceRows.length ? result.sourceRows : (result.rows || []).flatMap(r => r._raw || []);
     const meta = E.bindExport(data, sourceRows, Object.assign({ kind: 'table', title: item.label, manualVersion: mv }, synthetic ? { synthetic: true, sourceLabel: sourceTag } : {}));
     /* 同步导出：落盘前复核当前策略版本与该项可见性。 */
     if (policyVersion() !== pv || !visItem(fs.group, fs.item, filters())) { shell().toast('可见性策略已变更，已取消，请重新导出', 'warn'); return; }
-    E.downloadCSV('v6-' + item.id, headerLabels, data, meta);
+    E.downloadExcel('v7-' + item.id, headerLabels, data, meta);
   }
   async function exportFramePng(fk) {
     const key = fk || 'f1';
@@ -2354,10 +2475,10 @@
   /* ---------- 公开 API ---------- */
   window.WBAnalysis = {
     GROUPS: GROUPS, METRICS: METRICS, REPORT_TITLES: REPORT_TITLES,
-    defaultItemOf, migrateLegacyGroup, frameDimensions, contextAvailable, contextRanking,
+    defaultItemOf, migrateLegacyGroup, frameDimensions, pointDetailKeys, pointDetail,
     hasSharePanel,
     readState: readState, frameResult: frameResult, chartOption: chartOption, tableRows: tableRows,
-    exportFrameCsv: exportFrameCsv, exportFramePng: exportFramePng,
+    exportFrameExcel, exportFramePng,
     buildReportModel: buildReportModel, buildRanking: buildRanking,
     render: function () { return window.WBAnalysisUI ? window.WBAnalysisUI.render() : { html: '<div class="empty">分析界面加载中…</div>', mount: function () {} }; }
   };

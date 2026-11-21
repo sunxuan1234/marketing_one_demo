@@ -1417,7 +1417,7 @@ window.WBHome = (() => {
       const verdict = E.exportGuard(rows, meta);
       if (verdict && verdict.ok === false) { WB.shell?.toast?.(verdict.reason || '导出被范围校验拒绝'); return false; }
     }
-    const result = E?.downloadCSV ? E.downloadCSV(name, headers, rows, meta) : null;
+    const result = E?.downloadExcel ? E.downloadExcel(name, headers, rows, meta) : null;
     if (result && result.ok === false) { WB.shell?.toast?.(result.reason || '导出被拒绝'); return false; }
     return true;
   }
@@ -1438,7 +1438,7 @@ window.WBHome = (() => {
     };
     const rows = permitted.map(key => rowByKey[key]);
     const dataRows = rows.map(row => [row[0], t.count ? row[1] : null, ...row.slice(2), E.filterLabel(f)]);
-    guardedExport('kpi', 'home-kpi', `${levelLabel()}核心指标_${f.month || '当前'}.csv`, ['指标', '数值', '单位', '口径/补充', 'Filter摘要'], dataRows);
+    guardedExport('kpi', 'home-kpi', `${levelLabel()}核心指标_${f.month || '当前'}.xlsx`, ['指标', '数值', '单位', '口径/补充', 'Filter摘要'], dataRows);
   }
 
   function categoryAxis(rows) {
@@ -1799,7 +1799,7 @@ window.WBHome = (() => {
         <div class="special-block"><h4>收费率（按开账年月）</h4><div class="table-scroll"><table class="data-table"><thead><tr><th>开账年月</th><th>应收水费(元)</th><th>实收水费(元)</th><th>欠费(元)</th><th>收费率(%)</th></tr></thead><tbody>${chargeRows.map(row => `<tr>${row.map(cell => `<td>${esc(String(cell))}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
         <div class="special-block"><h4>往年欠费收回</h4>
           <div class="kv-grid"><div class="kv"><span>往年收回金额</span><b>${fmt(recovered, 2)} 元</b></div><div class="kv"><span>涉及账单</span><b>${fmt(priorRecovered.length, 0)} 笔</b></div><div class="kv"><span>统计口径</span><b>收款日期年份 &gt; 开账年份</b></div></div>
-          <button type="button" class="btn" id="specialExportArrears">导出当前欠费明细 CSV</button>
+          <button type="button" class="btn" id="specialExportArrears">导出当前欠费明细 Excel</button>
         </div>
       </div>
       <div class="notice">基本水价=水费/水量，综合单价=售水收入/水量；违约金字段未提供，暂不列示；收费率按开账年月统计、不按收款年月重算。${risk('L1', '违约金数据未接入；单价口径待财务确认')}</div>`;
@@ -1864,7 +1864,7 @@ window.WBHome = (() => {
     document.getElementById('specialExportArrears')?.addEventListener('click', () => {
       const source = nodeBills().filter(bill => Number(bill.arrears) > 0);
       if (!source.length) { WB.shell?.toast?.('当前范围无欠费明细'); return; }
-      guardedExport('arrears', 'bills', '欠费明细_按开账年月.csv', ['开账年月', '用户', '经营单位', '用水性质', '应收(元)', '实收(元)', '欠费(元)'], source.map(bill => [bill.period, bill.userId, bill.company, bill.nature, bill.amount, bill.received, bill.arrears]));
+      guardedExport('arrears', 'bills', '欠费明细_按开账年月.xlsx', ['开账年月', '用户', '经营单位', '用水性质', '应收(元)', '实收(元)', '欠费(元)'], source.map(bill => [bill.period, bill.userId, bill.company, bill.nature, bill.amount, bill.received, bill.arrears]));
     });
     document.getElementById('specialSaveReasons')?.addEventListener('click', () => {
       const inputs = [...document.querySelectorAll('.special-reason')];

@@ -90,7 +90,7 @@
  }
  function emptyBlock(title,description){return `<div class="empty">${S()?.icon('empty')||''}<div class="empty-title">${esc(title)}</div><div class="empty-description">${esc(description)}</div></div>`;}
 
- /* 应收账款：卡片、图表、当前明细与CSV全部读取同一组账单。 */
+ /* 应收账款：卡片、图表、当前明细与Excel全部读取同一组账单。 */
  function billTotals(rows){const amount=sum(rows,'amount'),received=sum(rows,'received'),arrears=sum(rows,'arrears');return {amount,received,arrears,charge:amount?received/amount*100:null};}
  function billGroups(rows,key){return grouped(rows,key).map(({name,items})=>{const totals=billTotals(items);return {name,receivable:totals.amount,received:totals.received,arrears:totals.arrears,charge:totals.charge,count:items.length};});}
  function arCompareOption(rows){
@@ -248,7 +248,7 @@
   }
   function openDmaDrawer({title,subtitle,body,csv}){
    S().openDrawer({title,subtitle,body,footer:`<button class="btn" data-close>关闭</button>${csv?'<button class="btn primary" id="dmaDrawerExport">导出明细</button>':''}`});
-   if(csv)document.getElementById('dmaDrawerExport')?.addEventListener('click',()=>{const meta=E.bindExport(csv.rows,csv.sourceRows);E.downloadCSV(csv.name,csv.headers,csv.rows,meta);});
+   if(csv)document.getElementById('dmaDrawerExport')?.addEventListener('click',()=>{const meta=E.bindExport(csv.rows,csv.sourceRows);E.downloadExcel(csv.name,csv.headers,csv.rows,meta);});
   }
   function openNodeDrawer(nodeId,opts={}){
    const node=nodeById().get(nodeId);if(!node)return;
@@ -266,20 +266,20 @@
     balanceKv=`<h3>供售水（${esc(periodRangeLabel())}）</h3>${partial?`<div class="notice">局部用户筛选：整分区供水量/售水量/产销差率不适用（局部不适用）；下表用户数为授权成员期末快照。</div>`:''}<div class="kv-grid">${[['供水量(m³)',partial?'局部不适用':(supply==null?'—':fmt(supply,0))],['售水量(m³)',partial?'局部不适用':(sold==null?'—':fmt(sold,0))],['产销差率',partial?'局部不适用':(loss==null?'—':fmt(loss,2)+'%')],['用户数(期末)',endRow?.registered_count],['远传表数(期末)',endRow?.remote_count],['非居民表数(期末)',endRow?.nonres_count]].map(([label,value])=>`<div class="kv"><span>${label}</span><b>${text(value)}</b></div>`).join('')}</div>`;}
    const memberTitle=opts.memberLabel||'授权范围内成员用户';
    const body=`${opts.notice?`<div class="notice">${opts.notice}</div>`:''}<div class="kv-grid">${nodeKv.map(([label,value])=>`<div class="kv"><span>${label}</span><b>${text(value)}</b></div>`).join('')}</div>${balanceKv}<h3>计量表链接（流量计↔户表，${links.length}）</h3>${V.table('dmaLinks',['角色','水表编号','用户ID','用户名称','统一表卡'],links.map(link=>{const user=link.userId!=null?usersById().get(link.userId):null;return [text(link.role),text(link.meterId),text(link.userId),text(user?.name),text(user?.unified_code)];}))}<h3>${esc(memberTitle)}（${members.length}）</h3>${V.table('dmaMembers',['用户ID','用户名称','统一表卡','用水性质','水表类型','水表编号','计量角色'],members.map(({u})=>{const link=linkByUser.get(u.id);return [text(u.id),text(u.name),text(u.unified_code),text(u.nature),text(u.meterType),text(u.meterId),text(link?.role)];}))}`;
-   openDmaDrawer({title:`${node.node_name} · 分区映射详情`,subtitle:`${protoLabel()} · 成员按当前身份授权范围裁剪`,body,csv:{name:`DMA映射_${node.id}.csv`,headers:csvHeaders,rows:csvDisplay,sourceRows:csvRows}});
+   openDmaDrawer({title:`${node.node_name} · 分区映射详情`,subtitle:`${protoLabel()} · 成员按当前身份授权范围裁剪`,body,csv:{name:`DMA映射_${node.id}.xlsx`,headers:csvHeaders,rows:csvDisplay,sourceRows:csvRows}});
   }
   function openDailyDrawer(nodeId,date){
    const node=nodeById().get(nodeId);if(!node)return;
    const row=monthDaily().find(item=>item.dmaId===nodeId&&String(item.date)===String(date));
    if(!row){S().toast('当前范围无该日计量记录');return;}
    const fields=[['日期',row.date],['分区',node.node_name],['起始累计(m³)',row.startVolume],['期末累计(m³)',row.endVolume],['日用水量(m³)',row.dailyVolume],['累加用水量(m³)',row.cumulativeVolume],['夜间流量(m³)',row.nightVolume],['压力(MPa)',row.pressureMpa],['在线样本',`${row.onlineSamples}/${row.expectedSamples}`]];
-   openDmaDrawer({title:`${node.node_name} · ${date} 日计量`,subtitle:protoLabel(),body:`<div class="kv-grid">${fields.map(([label,value])=>`<div class="kv"><span>${label}</span><b>${text(value)}</b></div>`).join('')}</div><div class="notice">日用水量=期末累计−起始累计；累加用水量为连续计数器读数，不重复累加。夜间流量为远传表模拟量，不按户分摊。</div>`,csv:{name:`DMA日计量_${nodeId}_${date}.csv`,headers:['日期','分区','起始累计','期末累计','日用水量','累加用水量','夜间流量','压力','在线样本','期望样本','数据来源'],rows:[[row.date,node.node_name,row.startVolume,row.endVolume,row.dailyVolume,row.cumulativeVolume,row.nightVolume,row.pressureMpa,row.onlineSamples,row.expectedSamples,protoLabel()]],sourceRows:[{...row}]}});
+   openDmaDrawer({title:`${node.node_name} · ${date} 日计量`,subtitle:protoLabel(),body:`<div class="kv-grid">${fields.map(([label,value])=>`<div class="kv"><span>${label}</span><b>${text(value)}</b></div>`).join('')}</div><div class="notice">日用水量=期末累计−起始累计；累加用水量为连续计数器读数，不重复累加。夜间流量为远传表模拟量，不按户分摊。</div>`,csv:{name:`DMA日计量_${nodeId}_${date}.xlsx`,headers:['日期','分区','起始累计','期末累计','日用水量(m³)','夜间流量(m³)','数据来源'],rows:[[row.date,node.node_name,row.startVolume,row.endVolume,row.dailyVolume,row.nightVolume,protoLabel()]],sourceRows:[row]}});
   }
   function openPressureDrawer(nodeId){
    const node=nodeById().get(nodeId);if(!node)return;
    const rows=monthDaily().filter(row=>row.dmaId===nodeId).sort((a,b)=>String(a.date).localeCompare(String(b.date)));
    const body=`<div class="notice">${esc(protoLabel())} · ${esc(dmaMonth())} 逐日压力与在线样本；缺测日不补 0。</div>${V.table('dmaPressureDaily',['日期','压力(MPa)','在线样本','期望样本'],rows.map(row=>[text(row.date),row.pressureMpa==null?'—':number(row.pressureMpa,3),text(row.onlineSamples),text(row.expectedSamples)]))}`;
-   openDmaDrawer({title:`${node.node_name} · 逐日压力`,subtitle:protoLabel(),body,csv:{name:`DMA压力_${nodeId}_${dmaMonth()}.csv`,headers:['日期','分区','压力(MPa)','在线样本','期望样本','数据来源'],rows:rows.map(row=>[row.date,node.node_name,row.pressureMpa,row.onlineSamples,row.expectedSamples,protoLabel()]),sourceRows:rows}});
+   openDmaDrawer({title:`${node.node_name} · 逐日压力`,subtitle:protoLabel(),body,csv:{name:`DMA压力_${nodeId}_${dmaMonth()}.xlsx`,headers:['日期','分区','压力(MPa)','在线样本','期望样本','数据来源'],rows:rows.map(row=>[row.date,node.node_name,row.pressureMpa,row.onlineSamples,row.expectedSamples,protoLabel()]),sourceRows:rows}});
   }
   function openNightDrawer(nodeId,date){
    const node=nodeById().get(nodeId);if(!node)return;
@@ -287,7 +287,7 @@
    const rows=monthDaily().filter(row=>row.dmaId===nodeId);
    const total=knownSum(rows,'nightVolume');
    const body=`<div class="notice">${esc(protoLabel())} · 夜间流量按远传表整表模拟，不按户分摊；当月累加 ${total==null?'—':fmt(total,0)} m³。</div><h3>远传表链接（REMOTE，${links.length}）</h3>${V.table('dmaRemoteLinks',['水表编号','用户ID','用户名称','统一表卡'],links.map(link=>{const user=link.userId!=null?usersById().get(link.userId):null;return [text(link.meterId),text(link.userId),text(user?.name),text(user?.unified_code)];}))}`;
-   openDmaDrawer({title:`${node.node_name} · 夜间流量${date?' · '+date:''}`,subtitle:protoLabel(),body,csv:{name:`DMA远传表_${nodeId}.csv`,headers:['分区','水表编号','用户ID','用户名称','统一表卡','角色','数据来源'],rows:links.map(link=>{const user=link.userId!=null?usersById().get(link.userId):null;return [node.node_name,link.meterId,link.userId,user?.name,user?.unified_code,link.role,protoLabel()];}),sourceRows:links.map(link=>({...link,orgNodeId:link.orgNodeId||node.orgNodeId}))}});
+   openDmaDrawer({title:`${node.node_name} · 夜间流量${date?' · '+date:''}`,subtitle:protoLabel(),body,csv:{name:`DMA远传表_${nodeId}.xlsx`,headers:['分区','水表编号','用户ID','用户名称','统一表卡','角色','数据来源'],rows:links.map(link=>{const user=link.userId!=null?usersById().get(link.userId):null;return [node.node_name,link.meterId,link.userId,user?.name,user?.unified_code,link.role,protoLabel()];}),sourceRows:links.map(link=>({...link,orgNodeId:link.orgNodeId||node.orgNodeId,dmaId:nodeId}))}});
   }
   function openDmaDetail(kind,nodeId,date){
    if(kind==='daily')return openDailyDrawer(nodeId,date);
@@ -413,7 +413,7 @@
   draw(tab);drawKpis();mountDmaCharts();
   const panel=document.getElementById('dmaPanel');
   document.querySelectorAll('[data-dma-tab]').forEach(btn=>btn.onclick=()=>{tab=btn.dataset.dmaTab;nodeSel='';dmaChartKind=CHART_FOR[tab]||null;document.querySelectorAll('[data-dma-tab]').forEach(item=>{item.classList.toggle('active',item===btn);item.setAttribute('aria-selected',String(item===btn));});draw(tab);drawKpis();mountDmaCharts();});
-  panel.addEventListener('click',event=>{const btn=event.target.closest('[data-dma-detail]');if(btn)openDmaDetail(btn.dataset.dmaDetail,btn.dataset.dmaNode,btn.dataset.dmaDate);});
+  panel.addEventListener('click',event=>{const btn=event.target.closest('[data-dma-detail]');if(btn)openDmaDetail(btn.dataset.dmaKind,btn.dataset.dmaNode,btn.dataset.dmaDate);});
   panel.addEventListener('change',event=>{if(event.target.matches('[data-dma-node-select]')){nodeSel=event.target.value||'';draw(tab);mountDmaCharts();}});
  }};
 };
@@ -553,7 +553,7 @@
    document.getElementById('forecastArea').hidden=tab!=='area';
    if(tab==='future')drawFuture();else if(tab==='newuser')drawNewUser();else if(tab==='area')drawArea();else mountHistory();
   }
-  return {html,mount(){document.getElementById('forecastChart').innerHTML='<article class="card chart-card" id="forecastHistoryCard"><div class="card-head"><span class="card-title-bar"></span><div><h2 class="card-title" id="forecastChartTitle">历史趋势</h2></div></div><div class="chart-toolbar"><div class="chart-filter-group"><label><span>粒度</span><select id="forecastGranularity" class="control compact"><option value="month">月</option><option value="quarter">季</option><option value="year">年</option></select></label></div><div class="chart-toolbar-actions"><button type="button" class="btn xs" data-chart-csv="C-FC-HISTORY">CSV</button><button type="button" class="btn xs" data-chart-png="C-FC-HISTORY">PNG</button></div></div><div class="chart" id="C-FC-HISTORY"></div></article>';mountHistory();document.getElementById('forecastGranularity').onchange=event=>{WB.chartState['C-FC-HISTORY'].granularity=event.target.value;E.refreshChart('C-FC-HISTORY');};document.querySelectorAll('[data-forecast-metric]').forEach(button=>button.onclick=()=>{metric=button.dataset.forecastMetric;document.querySelectorAll('[data-forecast-metric]').forEach(item=>{item.classList.toggle('active',item===button);item.setAttribute('aria-pressed',String(item===button));});document.getElementById('forecastChartTitle').textContent=`${forecastMetrics[metric].label}历史趋势`;const activeTab=(document.querySelector('[data-forecast-tab].active')||{}).dataset?.forecastTab||'history';showForecastTab(activeTab);});document.querySelectorAll('[data-forecast-tab]').forEach(button=>button.onclick=()=>{document.querySelectorAll('[data-forecast-tab]').forEach(item=>item.classList.toggle('active',item===button));showForecastTab(button.dataset.forecastTab);});document.querySelectorAll('[data-horizon]').forEach(button=>button.onclick=()=>{horizon=button.dataset.horizon;document.querySelectorAll('[data-horizon]').forEach(item=>item.classList.toggle('active',item===button));drawFuture();});drawFuture();}};
+  return {html,mount(){document.getElementById('forecastChart').innerHTML='<article class="card chart-card" id="forecastHistoryCard"><div class="card-head"><span class="card-title-bar"></span><div><h2 class="card-title" id="forecastChartTitle">历史趋势</h2></div></div><div class="chart-toolbar"><div class="chart-filter-group"><label><span>粒度</span><select id="forecastGranularity" class="control compact"><option value="month">月</option><option value="quarter">季</option><option value="year">年</option></select></label></div><div class="chart-toolbar-actions"><button type="button" class="btn xs" data-chart-excel="C-FC-HISTORY">Excel</button><button type="button" class="btn xs" data-chart-png="C-FC-HISTORY">PNG</button></div></div><div class="chart" id="C-FC-HISTORY"></div></article>';mountHistory();document.getElementById('forecastGranularity').onchange=event=>{WB.chartState['C-FC-HISTORY'].period=event.target.value;mountHistory();};},destroy(){E.charts.get('C-FC-HISTORY')?.chart.dispose();E.charts.delete('C-FC-HISTORY');}};
  };
 
  /* 源工单只读：只使用已有收发处理字段，未提供时限和事件时不推断。 */
@@ -889,9 +889,14 @@ V.renderWork=()=>{
    const rows=template.rows||[],periodKey=['P-RPT-004','P-RPT-005'].includes(report.id)?'swapN':report.id==='P-RPT-012'?'zeroN':null;
    const rawN=periodKey?Number(WB.state[periodKey]):null,currentN=periodKey?([2,3].includes(rawN)?rawN:2):null,selector=(state.available&&periodKey)?`<label class="field">对比周期<select id="reportPeriodN" class="control"><option value="2" ${currentN===2?'selected':''}>2期</option><option value="3" ${currentN===3?'selected':''}>3期</option></select></label>`:'';
    const statusBar=`<div class="notice"><b>${esc(state.status)}</b>${(state.reason||template.note)?'：'+esc(state.reason||template.note):''}${!state.available&&rows.length?'（下列为原合成样例行，未计算、不可导出）':''}<br>数据范围：${esc(scopeText())}；目录口径：${esc(report.scope)}</div>`;
-  const displayRows=rows.map(row=>row.map(cell=>typeof cell==='number'?number(cell):text(cell)));const srcLabel=template.sourceLabel||'';const outHeaders=srcLabel?[...template.headers,'数据来源']:template.headers;const outRows=srcLabel?displayRows.map(row=>[...row,esc(srcLabel)]):displayRows;stampTable('report',report.name,outHeaders,outRows,template.sourceRows||[]);
+   const displayRows=rows.map(row=>row.map(cell=>typeof cell==='number'?number(cell):text(cell)));
+   const srcLabel=template.sourceLabel||'';
+   const outHeaders=srcLabel?[...template.headers,'数据来源']:template.headers;
+   const outRows=srcLabel?displayRows.map(row=>[...row,esc(srcLabel)]):displayRows;
+   const exportRows=srcLabel?rows.map(row=>[...row,srcLabel]):rows;
+   stampTable('report',report.name,outHeaders,exportRows,template.sourceRows||[]);
   const body=`${statusBar}${selector}${V.table('reportPreview',outHeaders,outRows)}`;
-   const footer=`<button type="button" class="btn" data-close>关闭</button><button type="button" class="btn primary" id="downloadReport" ${state.available&&rows.length?'':'disabled'}>下载当前结果CSV</button>`;
+   const footer=`<button type="button" class="btn" data-close>关闭</button><button type="button" class="btn primary" id="downloadReport" ${state.available&&rows.length?'':'disabled'}>下载当前结果Excel</button>`;
    S().openDrawer({width:'1080px',title:report.name,subtitle:`${report.cycle} · ${state.status}`,body,footer});
    /* 导出元数据在预览生成时固化：来源取真实记录，范围版本取生成时的身份版本；不复用后续 WB.currentTable。 */
    const generation=E.tableExportMeta?E.tableExportMeta('report',template.sourceRows||[],E.scopeVersion(),(A()?.current?.()||{}).personaId):{scopeVersion:E.scopeVersion(),sourceRows:template.sourceRows||[],kind:'report',period:String(WB.state.month||''),filters:{...WB.state}};
@@ -899,7 +904,7 @@ V.renderWork=()=>{
    document.getElementById('downloadReport').onclick=()=>{
     if(!reportVisible(report.id)){S().toast('当前指标可见范围未包含该报表，已拒绝导出');return;}
     if(!rows.length)return;
-   const result=E.downloadCSV(`${report.name}_${reportMonth}.csv`,outHeaders,outRows,generation);
+    const result=E.downloadExcel(`${report.name}_${reportMonth}.xlsx`,outHeaders,exportRows,generation);
     if(result&&result.ok===false)S().toast(denyText(result.reason,'当前范围无权导出该报表'));
    };
    const control=document.getElementById('reportPeriodN');if(control)control.onchange=()=>{WB.state[periodKey]=Number(control.value);S().closeLayers();preview(report);};

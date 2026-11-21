@@ -218,7 +218,7 @@ E.periodLabel=f=>{const ps=periods(f),first=ps[0],last=ps[ps.length-1];return `$
  };
  E.pieOption=({data,metric='sold_vol'})=>{const m=E.metric(metric);return {color:E.colors,tooltip:{trigger:'item',formatter:p=>`${esc(p.name)}<br>${E.fmt(p.value,m.decimals)} ${m.unit} · ${p.percent}%`},legend:{bottom:0,type:'scroll',textStyle:{fontSize:10,color:'#758697'}},series:[{name:m.label,type:'pie',radius:['40%','66%'],center:['50%','44%'],data:data.filter(x=>x[metric]>0).map(x=>({name:x.name,value:x[metric]})),itemStyle:{borderColor:'#fff',borderWidth:2},label:{show:false,fontSize:10,formatter:p=>`${p.name} ${E.fmt(p.value,m.decimals)}`}}]};};
  E.emptyOption=(message='当前筛选暂无可展示数据')=>({title:{text:message,left:'center',top:'center',textStyle:{fontSize:12,fontWeight:'normal',color:'#9AA9B7'}},xAxis:{show:false},yAxis:{show:false},series:[]});
- E.chartCard=def=>{const dimensions=def.dimensions??Object.keys(E.dimensionOptions);return `<article class="card chart-card ${def.wide?'wide':''}" data-chart-card="${def.id}"><div class="card-head chart-card-head"><span class="card-title-bar"></span><div><h2 class="card-title">${esc(def.title)}</h2>${def.subtitle?`<div class="card-subtitle">${esc(def.subtitle)}</div>`:''}</div></div><div class="chart-toolbar"><div class="chart-filter-group">${def.periodFilter===false?'':`<label><span>时段</span><select class="control compact" data-local="period" aria-label="${esc(def.title)}时段"><option value="">跟随查询</option><option>当月</option><option>年内累计</option><option>近5年</option><option>近10年</option></select></label>`}${dimensions.length?`<label><span>维度</span><select class="control compact" data-local="dimension" aria-label="${esc(def.title)}维度">${dimensions.map(k=>`<option value="${k}" ${k===(def.dimension||dimensions[0])?'selected':''}>${E.dimensionOptions[k]||esc(k)}</option>`).join('')}</select></label>`:''}${def.granularity?'<label><span>粒度</span><select class="control compact" data-local="granularity" aria-label="时间粒度"><option value="month">月</option><option value="quarter">季</option><option value="year">年</option></select></label>':''}</div><div class="chart-toolbar-actions"><button class="btn xs" type="button" data-chart-csv="${def.id}">${WB.shell?.icon('download')||''}<span>CSV</span></button><button class="btn xs" type="button" data-chart-png="${def.id}">${WB.shell?.icon('download')||''}<span>PNG</span></button></div></div><div class="chart" id="${def.id}" role="img" aria-label="${esc(def.title)}"></div><div class="chart-source" data-chart-source="${def.id}"></div></article>`;};
+E.chartCard=def=>{const dimensions=def.dimensions??Object.keys(E.dimensionOptions);return `<article class="card chart-card ${def.wide?'wide':''}" data-chart-card="${def.id}"><div class="card-head chart-card-head"><span class="card-title-bar"></span><div><h2 class="card-title">${esc(def.title)}</h2>${def.subtitle?`<div class="card-subtitle">${esc(def.subtitle)}</div>`:''}</div></div><div class="chart-toolbar"><div class="chart-filter-group">${def.periodFilter===false?'':`<label><span>时段</span><select class="control compact" data-local="period" aria-label="${esc(def.title)}时段"><option value="">跟随查询</option><option>当月</option><option>年内累计</option><option>近5年</option><option>近10年</option></select></label>`}${dimensions.length?`<label><span>维度</span><select class="control compact" data-local="dimension" aria-label="${esc(def.title)}维度">${dimensions.map(k=>`<option value="${k}" ${k===(def.dimension||dimensions[0])?'selected':''}>${E.dimensionOptions[k]||esc(k)}</option>`).join('')}</select></label>`:''}${def.granularity?'<label><span>粒度</span><select class="control compact" data-local="granularity" aria-label="时间粒度"><option value="month">月</option><option value="quarter">季</option><option value="year">年</option></select></label>':''}</div><div class="chart-toolbar-actions"><button class="btn xs" type="button" data-chart-excel="${def.id}">${WB.shell?.icon('download')||''}<span>Excel</span></button><button class="btn xs" type="button" data-chart-png="${def.id}">${WB.shell?.icon('download')||''}<span>PNG</span></button></div></div><div class="chart" id="${def.id}" role="img" aria-label="${esc(def.title)}"></div><div class="chart-source" data-chart-source="${def.id}"></div></article>`;};
  E.registerChart=(id,el,def={})=>{
    if(typeof el==='string')el=document.getElementById(el);if(!el)return null;
    const existing=echarts.getInstanceByDom(el),oldEntry=E.charts.get(id);
@@ -263,7 +263,7 @@ E.periodLabel=f=>{const ps=periods(f),first=ps[0],last=ps[ps.length-1];return `$
    const ctx={filters:f,data,totals,state:e.state,engine:E,scopeVersion:E.scopeVersion()};e.context=ctx;
    const option=e.def.getOption?e.def.getOption(ctx):E.emptyOption();
    e.lastOption=option;e.chart.setOption(option,true);
-   const src=document.querySelector(`[data-chart-source="${id}"]`);if(src)src.textContent=`${E.periodLabel(f)} · 样例数据`;const hasRows=!!e.def.getRows?.(ctx)?.length;e.el.closest('.chart-card')?.querySelectorAll('[data-chart-csv],[data-chart-png]').forEach(b=>b.disabled=!hasRows);
+  const src=document.querySelector(`[data-chart-source="${id}"]`);if(src)src.textContent=`${E.periodLabel(f)} · 样例数据`;const hasRows=!!e.def.getRows?.(ctx)?.length;e.el.closest('.chart-card')?.querySelectorAll('[data-chart-excel],[data-chart-png]').forEach(b=>b.disabled=!hasRows);
    if(e.def.afterRender)e.def.afterRender(ctx,e);
    if(window.WB.shell?.refreshIcons)WB.shell.refreshIcons();
  };
@@ -279,21 +279,22 @@ E.periodLabel=f=>{const ps=periods(f),first=ps[0],last=ps[ps.length-1];return `$
    if(p?.name)rows=rows.filter(r=>String(r[0])===String(p.name)||String(r[0]).startsWith(String(p.name)+' · '));
    const headers=E.chartHeaders(e,rows);
    WB.shell?.openModal({title:`${title}${p?.name?' · '+p.name:' · 明细'}`,subtitle:E.periodLabel(filters),body:rows.length?`<div class="table-scroll"><table class="data-table"><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(x=>`<td>${esc(x??'—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:'<div class="empty">当前对象暂无可展示明细</div>',footer:`<button class="btn" data-close>关闭</button>${rows.length?'<button class="btn primary" id="downloadChartDetail">导出当前明细</button>':''}`});
-  document.getElementById('downloadChartDetail')?.addEventListener('click',()=>E.downloadCSV(`${title}_${p?.name||'明细'}.csv`,[...headers,'查询条件','数据来源'],rows.map(r=>[...r,E.filterLabel(filters),e.def?.sourceLabel||'合成样例']),meta));
+ document.getElementById('downloadChartDetail')?.addEventListener('click',()=>E.downloadExcel(`${title}_${p?.name||'明细'}.xlsx`,[...headers,'查询条件','数据来源'],rows.map(r=>[...r,E.filterLabel(filters),e.def?.sourceLabel||'合成样例']),meta));
  };
- E.downloadCSV=(name,headers,rows,meta)=>{
-   const guard=E.exportGuard(rows,meta);
-   if(!guard.ok){WB.shell?.toast?.(guard.reason);return {ok:false,reason:guard.reason};}
-   const p=WBAccess.current();
-   const allHeaders=[...headers,'角色/身份','数据范围','数据性质'];
-   const allRows=rows.map(r=>[...r,p.roleLabel+'／'+p.label,p.scopeLabel,'合成样例']);
-   const cell=v=>{let x=v==null?'':typeof v==='object'?JSON.stringify(v):String(v);if(/^[=+\-@]/.test(x))x="'"+x;return /[",\r\n]/.test(x)?'"'+x.replace(/"/g,'""')+'"':x;};
-   const text='\uFEFF'+[allHeaders,...allRows].map(r=>r.map(cell).join(',')).join('\r\n');
-   const blob=new Blob([text],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name.replace(/[\\/:*?"<>|]/g,'_');document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
-   logEvent('export',name,true,'',{rows:rows.length});
-   WB.shell?.toast?.(`已生成 ${a.download} · ${rows.length}条 · UTF-8 BOM`);
-   return {ok:true,name:a.download,blob,text,rows:rows.length,headers:allHeaders};
- };
+E.downloadExcel=(name,headers,rows,meta)=>{
+  const guard=E.exportGuard(rows,meta);
+  if(!guard.ok){WB.shell?.toast?.(guard.reason);return {ok:false,reason:guard.reason};}
+  const p=WBAccess.current();
+  const allHeaders=[...headers,'角色/身份','数据范围','数据性质'];
+  const allRows=rows.map(r=>[...r,p.roleLabel+'／'+p.label,p.scopeLabel,'合成样例']);
+  const bytes=window.WBXlsx.workbook([{name:'数据',headers:allHeaders,rows:allRows}]);
+  const blob=new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),url=URL.createObjectURL(blob),a=document.createElement('a');
+  const fname=name.replace(/\.(csv|xlsx)$/i,'').replace(/[\\/:*?"<>|]/g,'_')+'.xlsx';
+  a.href=url;a.download=fname;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
+  logEvent('export',fname,true,'',{rows:rows.length});
+  WB.shell?.toast?.(`已生成 ${fname} · ${rows.length}条 · Excel`);
+  return {ok:true,name:fname,blob,bytes,rows:rows.length,headers:allHeaders};
+};
  E.exportChartRows=id=>{
    const e=E.charts.get(id);if(!e)return {ok:false,reason:'图表不存在'};
    const ctx=e.context||{},filters=Object.assign({},ctx.filters||{});
@@ -301,7 +302,7 @@ E.periodLabel=f=>{const ps=periods(f),first=ps[0],last=ps[ps.length-1];return `$
    const rows=e.def.getRows?.(ctx)||[];
    const guard=E.exportGuard(rows,meta);
    if(!guard.ok){WB.shell?.toast?.(guard.reason);return guard;}
-  return E.downloadCSV(`${e.def.title||id}_明细.csv`,[...E.chartHeaders(e,rows),'查询条件','数据来源'],rows.map(r=>[...r,E.filterLabel(filters),e.def?.sourceLabel||'合成样例']),meta);
+ return E.downloadExcel(`${e.def.title||id}_明细.xlsx`,[...E.chartHeaders(e,rows),'查询条件','数据来源'],rows.map(r=>[...r,E.filterLabel(filters),e.def?.sourceLabel||'合成样例']),meta);
  };
  E.exportChart=async id=>{
    const e=E.charts.get(id);if(!e||!e.chart)return {ok:false,reason:'图表不存在'};
@@ -321,7 +322,7 @@ E.periodLabel=f=>{const ps=periods(f),first=ps[0],last=ps[ps.length-1];return `$
    if(!post.ok||meta.scopeVersion!==E.scopeVersion()){logEvent('export','chart-png',false,'异步导出期间数据范围已变更',{});WB.shell?.toast?.('数据范围已变更，导出已中止');return {ok:false,reason:'数据范围已变更，导出已中止'};}
    const link=URL.createObjectURL(blob),a=document.createElement('a');a.href=link;a.download=`${e.def.title||id}_带数值标签.png`.replace(/[\\/:*?"<>|]/g,'_');document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(link),2000);logEvent('export',a.download,true,'',{rows:src().length});WB.shell?.toast(`已导出 ${a.download} · 含数值标签与查询条件水印`);return {name:a.download,blob};
  };
- document.addEventListener('click',e=>{const csv=e.target.closest('[data-chart-csv]');if(csv)E.exportChartRows(csv.dataset.chartCsv);const png=e.target.closest('[data-chart-png]');if(png)E.exportChart(png.dataset.chartPng);});
+document.addEventListener('click',e=>{const excel=e.target.closest('[data-chart-excel]');if(excel)E.exportChartRows(excel.dataset.chartExcel);const png=e.target.closest('[data-chart-png]');if(png)E.exportChart(png.dataset.chartPng);});
  window.addEventListener('resize',()=>{E.charts.forEach(e=>e.chart.resize());});
  // 身份切换：范围版本变化即失效全部缓存与图表上下文；旧异步结果按版本丢弃。
  WBAccess.onChange(snap=>{
